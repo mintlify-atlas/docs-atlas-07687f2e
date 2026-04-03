@@ -1,0 +1,145 @@
+---
+title: "Firestore replication"
+description: "Replicate RxDB collections with Firebase Cloud Firestore for offline-first, real-time sync with conflict resolution and incremental updates."
+---
+
+The Firestore replication plugin syncs an [RxCollection](/rx-collection) with a [Cloud Firestore](https://firebase.google.com/docs/firestore) collection. It uses the [RxDB sync engine](/replication) to manage incremental pulls, real-time observation via Firestore's own listener, and conflict resolution on the client.
+
+## Why replicate Firestore to RxDB
+
+Replicating Firestore data to a local RxDB collection adds capabilities that Firestore alone does not provide:
+
+- **Lower cloud costs** — reads go against local state; writes are batched before reaching Firestore.
+- **Complex queries** — RxDB is not bound by Firestore's query limitations; you can add local indexes, run full-text search, and use compression or encryption.
+- **True offline-first** — the local database works without any network access. Firestore's offline mode requires the user to be online at startup for authentication.
+- **Custom conflict resolution** — replace the default last-write-wins behavior with a merge strategy that fits your data model.
+- **Incremental restarts** — on app restart, only changes since the last checkpoint are fetched.
+
+## Setup
+
+<Steps>
+  <Step title="Install the Firebase SDK">
+    ```bash
+    npm install firebase
+    ```
+  </Step>
+
+  <Step title="Initialize Firestore">
+    ```ts
+    import * as firebase from 'firebase/app';
+    import { getFirestore, collection } from 'firebase/firestore';
+
+    const projectId = 'my-project-id';
+
+    const app = firebase.initializeApp({
+        projectId,
+        databaseURL: 'http://localhost:8080?ns=' + projectId,
+        // add apiKey, authDomain, etc.
+    });
+
+    const firestoreDatabase = getFirestore(app);
+    const firestoreCollection = collection(firestoreDatabase, 'my-collection-name');
+    ```
+  </Step>
+
+  <Step title="Start the replication">
+    Call `replicateFirestore()` with the Firestore collection and your RxDB collection:
+
+    ```ts
+    import { replicateFirestore } from 'rxdb/plugins/replication-firestore';
+
+    const replicationState = replicateFirestore({
+        replicationIdentifier: `https://firestore.googleapis.com/${projectId}`,
+        collection: myRxCollection,
+
+        firestore: {
+            projectId,
+            database: firestoreDatabase,
+            collection: firestoreCollection
+        },
+
+        // Enable push and/or pull replication
+        pull: {},
+        push: {},
+
+        // true = live, ongoing replication (default)
+        live: true,
+
+        // Firestore stores the server write time in a special field.
+        // This field must NOT be part of your RxJsonSchema.
+        // (optional, default: 'serverTimestamp')
+        serverTimestampField: 'serverTimestamp'
+    });
+
+    // Observe errors and await the first sync
+    replicationState.error$.subscribe(err => console.error(err));
+    await replicationState.awaitInitialReplication();
+    ```
+  </Step>
+</Steps>
+
+All methods from [RxReplicationState](/replication#rxreplicationstate-api) — `cancel()`, `pause()`, `start()`, `active$`, `error$` — work the same way.
+
+## Handling deletes
+
+RxDB never hard-deletes documents; it sets `_deleted: true` instead. The Firestore replication follows the same rule: deleted documents get a `_deleted: true` field on the Firestore side. If you use a different field name, set `deletedField` in the replication options.
+
+## Migrating an existing Firestore database
+
+If you already have documents in Firestore that were written without RxDB, add the required fields before starting the replication:
+
+```ts
+import { getDocs, query, serverTimestamp } from 'firebase/firestore';
+
+const allDocsResult = await getDocs(query(firestoreCollection));
+
+allDocsResult.forEach(doc => {
+    doc.ref.update({
+        _deleted: false,
+        serverTimestamp: serverTimestamp()
+    });
+});
+```
+
+If non-RxDB applications continue to write to Firestore, use [Firestore triggers](https://firebase.google.com/docs/functions/firestore-events) to keep `_deleted` and `serverTimestamp` in sync automatically.
+
+## Disable Firestore's built-in persistence
+
+Firestore has an `enableIndexedDbPersistence()` option that caches documents locally. Do not enable it when using RxDB replication — RxDB already stores all data locally, so enabling Firestore persistence is redundant and wastes storage.
+
+## Filtered replication
+
+Replicate only a subset of documents using `push.filter` and `pull.filter`:
+
+```ts
+import { where } from 'firebase/firestore';
+
+const replicationState = replicateFirestore({
+    collection: myRxCollection,
+    firestore: {
+        projectId,
+        database: firestoreDatabase,
+        collection: firestoreCollection
+    },
+    pull: {
+        // Only pull documents owned by the current user
+        filter: [
+            where('ownerId', '==', currentUserId)
+        ]
+    },
+    push: {
+        // Only push documents where sync is enabled
+        filter: item => item.syncEnabled === true
+    }
+});
+```
+
+<Note>
+  Inequality operators (`<`, `<=`, `!=`, `not-in`, `>`, `>=`) cannot be used in `pull.filter` because the replication already orders results by `serverTimestamp`. Mixing inequality filters on different fields would conflict with that ordering requirement.
+</Note>
+
+## Related pages
+
+- [Replication overview](/replication) — sync engine fundamentals and conflict handling
+- [Supabase replication](/replication-supabase) — alternative managed backend
+- [Encryption](/encryption) — encrypt data at rest on the client

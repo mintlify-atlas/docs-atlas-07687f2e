@@ -1,0 +1,176 @@
+---
+title: "RxStorage"
+description: "RxDB's pluggable storage layer — swap the underlying data engine without changing your application code."
+keywords: ["rxstorage", "storage layer", "pluggable storage", "rxdb storage", "storage plugin"]
+---
+
+## What is RxStorage?
+
+RxDB does not bundle its own storage engine. Instead, all data is stored through an implementation of the [RxStorage interface](https://github.com/pubkey/rxdb/blob/master/src/types/rx-storage.interface.d.ts). This lets you swap the underlying data layer to match the JavaScript runtime and performance requirements of your application.
+
+For example, you can use the SQLite storage for a Capacitor app, the LocalStorage storage for a simple browser app, or the MongoDB storage for a Node.js server process — all without changing how you write queries, observe changes, or handle replication.
+
+## Choosing the right storage
+
+<CardGroup cols={3}>
+  <Card title="Browser" icon="globe" href="/storage-browser">
+    LocalStorage, Dexie.js, or OPFS depending on dataset size and performance needs.
+  </Card>
+  <Card title="Mobile / Desktop" icon="mobile" href="/storage-mobile">
+    SQLite for React Native, Expo, Capacitor, and Electron. Expo Filesystem for maximum native performance.
+  </Card>
+  <Card title="Server / Node.js" icon="server" href="/storage-server">
+    Memory, MongoDB, FoundationDB, DenoKV, or the Node.js Filesystem storage.
+  </Card>
+</CardGroup>
+
+### Quick recommendations
+
+- **Browser, simple setup**: Use [LocalStorage](/storage-browser#localstorage) — zero dependencies, ideal for small datasets and prototypes.
+- **Browser, larger datasets**: Use [Dexie.js](/storage-browser#dexiejs) (free) or [IndexedDB](/storage-browser#indexeddb) (premium) for better query performance.
+- **Browser, high performance**: Use [OPFS](/storage-browser#opfs) (premium) — up to 4x faster reads than IndexedDB on large datasets.
+- **React Native / Expo**: Use [SQLite](/storage-mobile#react-native) or [Expo Filesystem](/storage-mobile#expo-filesystem) for maximum throughput.
+- **Capacitor**: Use [SQLite](/storage-mobile#capacitor).
+- **Electron**: Use [SQLite](/storage-mobile#electron) or the [Node.js Filesystem storage](/storage-server#nodejs-filesystem).
+- **Node.js server**: Use [Filesystem Node](/storage-server#nodejs-filesystem) or [MongoDB](/storage-server#mongodb).
+- **Unit tests**: Use [Memory storage](/storage-server#memory) — fastest, no cleanup required.
+
+## Performance comparison
+
+Performance varies significantly across runtimes and storage implementations. The table below summarizes the relative characteristics of common storages.
+
+| Storage | Environment | Persistent | Relative speed | Notes |
+|---|---|---|---|---|
+| Memory | All | No | Fastest | Best for tests and SSR |
+| LocalStorage | Browser | Yes | Fast (small data) | ~5 MB limit, synchronous |
+| Dexie.js | Browser | Yes | Medium | Free, IndexedDB wrapper |
+| IndexedDB (premium) | Browser | Yes | Fast | Smaller build size than Dexie |
+| OPFS (premium) | Browser | Yes | Fastest (browser) | Requires WebWorker for full speed |
+| SQLite (premium) | Native/Node | Yes | Fast | Best for hybrid mobile apps |
+| Expo Filesystem (premium) | React Native/Expo | Yes | Fastest (native) | Uses JSI bindings |
+| Filesystem Node (premium) | Node.js | Yes | Fast | Simpler than SQLite |
+| MongoDB | Node.js | Yes | Fast | Scalable server-side |
+| FoundationDB | Node.js | Yes | Fast | Distributed, fault-tolerant |
+| DenoKV | Deno | Yes | Fast | Global edge distribution |
+
+Performance varies significantly by storage type and runtime. In general, in-memory storage is fastest for tests, IndexedDB/OPFS is recommended for browser production use, and SQLite is recommended for mobile and desktop apps.
+
+## How storage wrappers compose
+
+Storage wrappers let you layer additional behavior — validation, encryption, compression, worker offloading — on top of any base storage. Each wrapper accepts a `storage` parameter and returns a new storage that can be passed into the next wrapper or into `createRxDatabase`.
+
+```
+Validation
+  └── Key Compression
+        └── Encryption
+              └── IndexedDB (base storage)
+```
+
+The order matters. Placing validation at the outermost layer means errors show field names before compression renames them. Encryption sits inside compression because encrypting already-compressed data is more efficient.
+
+See [Storage Wrappers](/storage-wrappers) for full documentation on each wrapper.
+
+## Configuration examples
+
+### Secure browser storage
+
+Combines schema validation, key compression, encryption, and IndexedDB for a browser app that needs to store a large amount of data securely.
+
+```ts
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const myDatabase = await createRxDatabase({
+    name: 'mydb',
+    password: 'mySecretPassword',
+    storage: wrappedValidateAjvStorage({
+        storage: wrappedKeyCompressionStorage({
+            storage: wrappedKeyEncryptionCryptoJsStorage({
+                storage: getRxStorageIndexedDB()
+            })
+        })
+    })
+});
+```
+
+<Note>
+  Validation wraps the outermost layer so that schema error messages show human-readable field names, not compressed ones.
+</Note>
+
+### High query load with multithreading
+
+Uses sharding and a WebWorker to distribute query processing across CPU threads. The `LocalstorageMetaOptimizer` wrapper improves initial page load by storing metadata in localStorage instead of IndexedDB.
+
+```ts
+import { getRxStorageSharding } from 'rxdb-premium/plugins/storage-sharding';
+import { getRxStorageWorker } from 'rxdb-premium/plugins/storage-worker';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+import { getLocalstorageMetaOptimizerRxStorage } from 'rxdb-premium/plugins/storage-localstorage-meta-optimizer';
+
+const myDatabase = await createRxDatabase({
+    name: 'mydb',
+    storage: getLocalstorageMetaOptimizerRxStorage({
+        storage: getRxStorageSharding({
+            storage: getRxStorageWorker({
+                workerInput: 'path/to/worker.js',
+                storage: getRxStorageIndexedDB()
+            })
+        })
+    })
+});
+```
+
+### Low latency reads and writes
+
+Uses memory-mapped storage over OPFS in the main thread. All reads and writes operate on in-memory data. OPFS persists the state to disk in the background.
+
+```ts
+import { getLocalstorageMetaOptimizerRxStorage } from 'rxdb-premium/plugins/storage-localstorage-meta-optimizer';
+import { getMemoryMappedRxStorage } from 'rxdb-premium/plugins/storage-memory-mapped';
+import { getRxStorageOPFSMainThread } from 'rxdb-premium/plugins/storage-opfs';
+
+const myDatabase = await createRxDatabase({
+    name: 'mydb',
+    storage: getLocalstorageMetaOptimizerRxStorage({
+        storage: getMemoryMappedRxStorage({
+            storage: getRxStorageOPFSMainThread()
+        })
+    })
+});
+```
+
+## All storage implementations
+
+<AccordionGroup>
+  <Accordion title="Browser storages">
+    - **LocalStorage** — `rxdb/plugins/storage-localstorage` — simplest setup, small datasets
+    - **Dexie.js** — `rxdb/plugins/storage-dexie` — free, IndexedDB-based, good default for browser apps
+    - **IndexedDB** (premium) — `rxdb-premium/plugins/storage-indexeddb` — faster than Dexie, smaller build
+    - **OPFS** (premium) — `rxdb-premium/plugins/storage-opfs` — fastest browser storage for large datasets
+  </Accordion>
+  <Accordion title="Mobile / desktop storages">
+    - **SQLite** (premium) — `rxdb-premium/plugins/storage-sqlite` — React Native, Expo, Capacitor, Electron
+    - **Expo Filesystem** (premium) — fastest for React Native/Expo via JSI bindings
+  </Accordion>
+  <Accordion title="Server / Node.js storages">
+    - **Memory** — `rxdb/plugins/storage-memory` — in-process, non-persistent, best for tests
+    - **Filesystem Node** (premium) — `rxdb-premium/plugins/storage-filesystem-node` — Node.js file-based
+    - **MongoDB** — `rxdb/plugins/storage-mongodb` — scalable server-side storage
+    - **FoundationDB** — `rxdb/plugins/storage-foundationdb` — distributed, fault-tolerant
+    - **DenoKV** — `rxdb/plugins/storage-denokv` — Deno runtime, globally distributed
+  </Accordion>
+  <Accordion title="Storage wrappers">
+    - **Worker** (premium) — offloads storage to a WebWorker or Node.js Worker Thread
+    - **SharedWorker** (premium) — single worker instance shared across all browser tabs
+    - **Memory Mapped** (premium) — in-memory reads/writes with background persistence
+    - **Sharding** (premium) — splits documents across multiple storage instances
+    - **Remote** — communicates with a storage on another process or host
+    - **Key Compression** — compresses property names, saves up to 40% disk space
+    - **Encryption (CryptoJS)** — AES encryption using crypto-js
+    - **Encryption (WebCrypto)** (premium) — AES encryption using the native Web Crypto API
+    - **Validation (AJV)** — validates documents against their JSON schema using ajv
+    - **Validation (z-schema)** — validates without `eval()`, CSP-safe
+  </Accordion>
+</AccordionGroup>

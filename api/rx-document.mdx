@@ -1,0 +1,506 @@
+---
+title: 'RxDocument'
+description: 'API reference for RxDocument — the object representing a single stored document with reactive properties and write methods.'
+keywords: ['rxdb', 'rxdocument', 'document', 'patch', 'update', 'observable', 'api']
+---
+
+An `RxDocument` is an object that represents a single stored JSON document. You receive `RxDocument` instances as return values from insert and update operations and as results from [queries](/api/rx-query).
+
+**RxDocument instances are immutable.** Each instance is a snapshot at the time it was written or fetched. Modifying a document creates a new instance — the original retains its data. Use `getLatest()` or the incremental write methods to work with the most current state.
+
+## doc.primary
+
+```typescript
+get primary(): string
+```
+
+The value of the document's primary key field.
+
+```typescript
+const doc = await myCollection.findOne('hero1').exec();
+console.log(doc.primary); // 'hero1'
+```
+
+---
+
+## doc.primaryPath
+
+```typescript
+get primaryPath(): string
+```
+
+The name of the primary key field as defined in the schema.
+
+```typescript
+console.log(doc.primaryPath); // e.g. 'id'
+```
+
+---
+
+## doc.revision
+
+```typescript
+get revision(): string
+```
+
+The current revision string of the document. Changes on every write.
+
+```typescript
+console.log(doc.revision); // '1-abc123...'
+```
+
+---
+
+## doc.deleted
+
+```typescript
+get deleted(): boolean
+```
+
+`true` when the document has been removed. RxDB uses a soft-delete flag (`_deleted`) rather than hard deletion.
+
+```typescript
+console.log(doc.deleted); // false
+await doc.remove();
+console.log(doc.getLatest().deleted); // true
+```
+
+---
+
+## doc.$
+
+```typescript
+get $(): Observable<RxDocument<RxDocumentType>>
+```
+
+An RxJS `Observable` that emits the latest version of this document every time it changes. The current state is emitted immediately on subscribe (BehaviorSubject-like semantics).
+
+```typescript
+const sub = doc.$.subscribe(currentDoc => {
+  console.log(currentDoc.name);
+});
+
+await doc.incrementalPatch({ name: 'Alice v2' });
+// -> emits again with the updated document
+
+sub.unsubscribe();
+```
+
+---
+
+## doc.deleted$
+
+```typescript
+get deleted$(): Observable<boolean>
+```
+
+Observable that emits `true` when the document is deleted and `false` otherwise.
+
+```typescript
+doc.deleted$.subscribe(isDeleted => {
+  console.log('Deleted:', isDeleted);
+});
+
+await doc.remove();
+// -> emits true
+```
+
+---
+
+## doc[field]$
+
+Each schema field is available as an observable on the document via a `$`-suffixed property getter. The observable emits the current field value and re-emits whenever that field changes.
+
+```typescript
+// Subscribe to a single field
+doc.name$.subscribe(name => {
+  console.log('Name is now:', name);
+});
+
+// Equivalent using get$()
+doc.get$('name').subscribe(name => {
+  console.log('Name is now:', name);
+});
+
+await doc.incrementalPatch({ name: 'Bob' });
+// -> both subscriptions emit 'Bob'
+```
+
+---
+
+## doc.get()
+
+```typescript
+doc.get(path: string): any
+```
+
+Returns the value at the given dot-notation path. Equivalent to reading the property directly.
+
+```typescript
+const name = doc.get('name');
+// same as:
+const name2 = doc.name;
+
+// Nested path
+const city = doc.get('address.city');
+```
+
+---
+
+## doc.get$()
+
+```typescript
+doc.get$(path: string): Observable<any>
+```
+
+Returns an observable for the value at the given path. Emits on every change that affects that path.
+
+```typescript
+doc.get$('address.city').subscribe(city => {
+  console.log('City:', city);
+});
+```
+
+---
+
+## doc.patch()
+
+```typescript
+doc.patch<RxDocType>(
+  patch: Partial<RxDocType>
+): Promise<RxDocument<RxDocType>>
+```
+
+Merges the given partial object into the document. Fields not included in `patch` are preserved. Setting a field to `undefined` removes it.
+
+```typescript
+const updatedDoc = await doc.patch({
+  age: 31,
+  city: 'Berlin'
+});
+
+console.log(updatedDoc.age); // 31
+```
+
+<Warning>
+  Calling `patch()` on an outdated document (where another write has happened since you fetched it) throws a `CONFLICT` error. Use `incrementalPatch()` to avoid this.
+</Warning>
+
+### Parameters
+
+<ParamField body="patch" type="Partial<RxDocType>" required>
+  Object with the fields and values to overwrite.
+</ParamField>
+
+### Return value
+
+<ResponseField name="document" type="Promise<RxDocument>">
+  The updated document as a new `RxDocument` instance.
+</ResponseField>
+
+---
+
+## doc.incrementalPatch()
+
+```typescript
+doc.incrementalPatch<RxDocType>(
+  patch: Partial<RxDocType>
+): Promise<RxDocument<RxDocType>>
+```
+
+Applies the patch to the **latest** version of the document, regardless of whether the instance you hold is outdated. Queues concurrent patches to prevent conflicts.
+
+```typescript
+await doc.incrementalPatch({ age: 31 });
+```
+
+---
+
+## doc.update()
+
+```typescript
+doc.update(updateObj: UpdateQuery<any>): Promise<RxDocument>
+```
+
+Updates the document using [MongoDB update operators](https://www.mongodb.com/docs/manual/reference/operator/update/). Requires the [update plugin](https://rxdb.info/rx-document.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+addRxPlugin(RxDBUpdatePlugin);
+
+await doc.update({
+  $set: { firstName: 'Alice' },
+  $inc: { age: 1 }
+});
+```
+
+Supported operators: `$set`, `$unset`, `$inc`, `$push`, `$pull`, `$addToSet`, `$pop`, `$rename`.
+
+---
+
+## doc.incrementalUpdate()
+
+```typescript
+doc.incrementalUpdate(updateObj: UpdateQuery<any>): Promise<RxDocument>
+```
+
+Same as `update()` but always operates on the latest document state to avoid conflicts.
+
+```typescript
+await doc.incrementalUpdate({ $inc: { age: 1 } });
+```
+
+---
+
+## doc.modify()
+
+```typescript
+doc.modify<RxDocType>(
+  mutationFunction: (data: RxDocType) => RxDocType | Promise<RxDocType>
+): Promise<RxDocument<RxDocType>>
+```
+
+Passes the current document data to a mutation function and writes the returned value. The function receives a mutable clone of the data.
+
+```typescript
+await doc.modify(data => {
+  data.age = data.age + 1;
+  data.name = 'Updated';
+  return data;
+});
+```
+
+---
+
+## doc.incrementalModify()
+
+```typescript
+doc.incrementalModify(
+  mutationFunction: ModifyFunction<any>
+): Promise<RxDocument>
+```
+
+Same as `modify()` but fetches the latest document state first and queues concurrent calls.
+
+```typescript
+await doc.incrementalModify(data => {
+  data.score += 10;
+  return data;
+});
+```
+
+---
+
+## doc.remove()
+
+```typescript
+doc.remove(): Promise<RxDocument>
+```
+
+Soft-deletes the document by setting `_deleted: true`. The document is no longer returned by queries. To permanently purge soft-deleted documents, use the [cleanup plugin](https://rxdb.info/cleanup.html).
+
+```typescript
+const deleted = await doc.remove();
+console.log(deleted.deleted); // true
+```
+
+### Return value
+
+<ResponseField name="document" type="Promise<RxDocument>">
+  The deleted document instance.
+</ResponseField>
+
+---
+
+## doc.incrementalRemove()
+
+```typescript
+doc.incrementalRemove(): Promise<RxDocument>
+```
+
+Removes the document using the incremental write queue to avoid conflicts when other writes may be in progress.
+
+```typescript
+await doc.incrementalRemove();
+```
+
+---
+
+## doc.toJSON()
+
+```typescript
+doc.toJSON(withMetaFields?: boolean): Readonly<RxDocumentType>
+```
+
+Returns the document data as a plain, **immutable** JSON object. By default, strips internal meta fields (`_rev`, `_deleted`, `_attachments`, `_meta`).
+
+```typescript
+const json = doc.toJSON();
+// { id: 'hero1', name: 'Alice', age: 30 }
+
+const fullJson = doc.toJSON(true);
+// { id: 'hero1', name: 'Alice', _rev: '1-abc', _deleted: false, _attachments: {}, ... }
+```
+
+### Parameters
+
+<ParamField body="withMetaFields" type="boolean" default="false">
+  When `true`, includes internal RxDB fields in the returned object.
+</ParamField>
+
+### Return value
+
+<ResponseField name="data" type="Readonly<RxDocumentType>">
+  An immutable snapshot of the document data.
+</ResponseField>
+
+---
+
+## doc.toMutableJSON()
+
+```typescript
+doc.toMutableJSON(withMetaFields?: boolean): RxDocumentType
+```
+
+Same as `toJSON()` but returns a deep-cloned, mutable copy. Prefer `toJSON()` when you only need to read data, because deep cloning is expensive.
+
+```typescript
+const mutableData = doc.toMutableJSON();
+mutableData.age = 99; // Safe to mutate
+```
+
+---
+
+## doc.getLatest()
+
+```typescript
+doc.getLatest(): RxDocument
+```
+
+Returns the most recent `RxDocument` instance for this document from the in-memory cache. Use this after a write to get the updated version without re-querying the storage.
+
+```typescript
+const doc = await myCollection.findOne('hero1').exec();
+await doc.incrementalPatch({ age: 20 });
+
+const latest = doc.getLatest();
+console.log(latest.age); // 20
+```
+
+---
+
+## doc.populate()
+
+```typescript
+doc.populate(path: string): Promise<RxDocument | RxDocument[] | null>
+```
+
+Follows a `ref` relation defined in the schema and returns the referenced document or documents from another collection.
+
+```typescript
+// Schema definition
+const heroSchema = {
+  properties: {
+    teamId: {
+      type: 'string',
+      ref: 'teams'  // refers to the 'teams' collection
+    }
+  }
+};
+
+// Follow the relation
+const team = await doc.populate('teamId');
+
+// Shorthand — property name suffixed with _
+const team2 = await doc.teamId_;
+```
+
+### Parameters
+
+<ParamField body="path" type="string" required>
+  The field name of the `ref`-typed property in the schema.
+</ParamField>
+
+### Return value
+
+<ResponseField name="referenced" type="Promise<RxDocument | RxDocument[] | null>">
+  The referenced document, an array of referenced documents (for array-type ref fields), or `null` when not found.
+</ResponseField>
+
+---
+
+## doc.putAttachment()
+
+```typescript
+doc.putAttachment(
+  attachment: {
+    id: string;
+    data: Blob | string;
+    type: string;
+  }
+): Promise<RxAttachment>
+```
+
+Adds or replaces a binary attachment on the document. Requires the [attachments plugin](https://rxdb.info/rx-attachment.html) and `attachments` defined in the schema.
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBAttachmentsPlugin } from 'rxdb/plugins/attachments';
+addRxPlugin(RxDBAttachmentsPlugin);
+
+const attachment = await doc.putAttachment({
+  id: 'profile.png',
+  data: myBlob,
+  type: 'image/png'
+});
+```
+
+---
+
+## doc.getAttachment()
+
+```typescript
+doc.getAttachment(id: string): RxAttachment | null
+```
+
+Returns the attachment with the given id, or `null` when it does not exist.
+
+```typescript
+const attachment = doc.getAttachment('profile.png');
+if (attachment) {
+  const blob = await attachment.getData();
+}
+```
+
+---
+
+## doc.allAttachments()
+
+```typescript
+doc.allAttachments(): RxAttachment[]
+```
+
+Returns all attachments on this document.
+
+```typescript
+const attachments = doc.allAttachments();
+for (const att of attachments) {
+  console.log(att.id, att.type, att.length);
+}
+```
+
+---
+
+## isRxDocument()
+
+```typescript
+function isRxDocument(obj: any): boolean
+```
+
+Returns `true` when the argument is an `RxDocument` instance.
+
+```typescript
+import { isRxDocument } from 'rxdb';
+console.log(isRxDocument(doc)); // true
+```

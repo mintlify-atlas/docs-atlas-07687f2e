@@ -1,0 +1,109 @@
+---
+title: "Leader Election"
+description: "Elect a single leader tab or process to manage shared work like replication, reducing redundant connections and resource usage."
+---
+
+When a user opens the same web application in multiple browser tabs, each tab creates its own `RxDatabase` instance. Without coordination, every tab may open its own WebSocket connection, poll the same API endpoint, or run the same background tasks — multiplying network traffic and server load.
+
+Leader election solves this by ensuring exactly one tab is elected as the "leader." The leader runs shared tasks like replication. If the leader tab is closed, another tab is automatically elected to take over.
+
+## Install the plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBLeaderElectionPlugin } from 'rxdb/plugins/leader-election';
+addRxPlugin(RxDBLeaderElectionPlugin);
+```
+
+## How it works
+
+Leader election is implemented via the [broadcast-channel](https://github.com/pubkey/broadcast-channel) library. Instances coordinate through a shared `BroadcastChannel`. The elected leader holds the role until its process ends. When the leader exits, remaining instances hold a new election and one is promoted.
+
+Leadership is local to the same JavaScript runtime — for example, multiple tabs in the same browser, or multiple Node.js processes on the same machine. It does not span different replicated server instances.
+
+## Basic usage
+
+`db.waitForLeadership()` returns a Promise that resolves when the database instance becomes the leader. Run any work that should only happen once here.
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+    name: 'weatherDB',
+    storage: getRxStorageLocalstorage(),
+    multiInstance: true  // required for multi-tab coordination
+});
+
+await db.addCollections({
+    temperature: { schema: mySchema }
+});
+
+db.waitForLeadership().then(() => {
+    console.log('This tab is now the leader.');
+
+    // only one tab will run this interval
+    setInterval(async () => {
+        const temp = await fetch('https://example.com/api/temp/');
+        db.temperature.insert({
+            degrees: temp,
+            time: new Date().getTime()
+        });
+    }, 1000 * 10);
+});
+```
+
+## API
+
+| Method | Description |
+|---|---|
+| `db.waitForLeadership()` | Returns a `Promise<boolean>` that resolves to `true` when this instance becomes the leader. |
+| `db.isLeader()` | Returns `true` if this instance is currently the leader. |
+| `db.leaderElector()` | Returns the `LeaderElector` instance for direct access. |
+
+## Running replication only in the leader tab
+
+A common pattern is to start replication inside `waitForLeadership()`. This ensures only one tab maintains the server connection.
+
+```typescript
+db.waitForLeadership().then(() => {
+    // start replication only in the leader tab
+    const replicationState = replicateRxCollection({
+        collection: db.messages,
+        replicationIdentifier: 'messages-sync',
+        pull: { /* ... */ },
+        push: { /* ... */ }
+    });
+});
+```
+
+## Handling duplicate leaders
+
+Under extreme CPU load or when the JavaScript event loop is blocked for an extended period, two instances can briefly both believe they are the leader. For most applications this is harmless — both tabs replicate with the same backend anyway. If your application requires strict single-leader guarantees, handle the `onduplicate` event:
+
+```typescript
+import { getLeaderElectorByBroadcastChannel } from 'rxdb/plugins/leader-election';
+
+const leaderElector = getLeaderElectorByBroadcastChannel(broadcastChannel);
+leaderElector.onduplicate = async () => {
+    // duplicate leader detected — reload the page to reset state
+    location.reload();
+};
+```
+
+## Use cases
+
+<CardGroup cols={2}>
+  <Card title="Replication" icon="arrows-rotate">
+    Start server replication only in the leader tab. All tabs read from the local database and stay in sync automatically.
+  </Card>
+  <Card title="Polling" icon="satellite-dish">
+    Run periodic API polling in a single tab instead of every open tab, reducing server load proportionally.
+  </Card>
+  <Card title="WebSocket connections" icon="plug">
+    Open one WebSocket connection per user session rather than one per tab.
+  </Card>
+  <Card title="Background jobs" icon="clock">
+    Run cleanup, aggregation, or scheduled tasks once regardless of how many tabs are open.
+  </Card>
+</CardGroup>

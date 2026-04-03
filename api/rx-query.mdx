@@ -1,0 +1,466 @@
+---
+title: 'RxQuery'
+description: 'API reference for RxQuery — the immutable query object that executes and observes document queries using Mango Query syntax.'
+keywords: ['rxdb', 'rxquery', 'find', 'findone', 'count', 'mango', 'selector', 'api']
+---
+
+`RxQuery` is the object returned by `collection.find()`, `collection.findOne()`, `collection.findByIds()`, and `collection.count()`. A query is immutable — chained operations return new query instances. Call `.exec()` to get results once or subscribe to `.$` for live, reactive results.
+
+## query.exec()
+
+```typescript
+query.exec(): Promise<RxQueryResult>
+query.exec(throwIfMissing: true): Promise<RxDocument<RxDocType>>
+```
+
+Executes the query and resolves with the result set. On `findOne()` queries you can pass `true` to throw when no document is found (and to narrow the TypeScript return type to `RxDocument`).
+
+```typescript
+// find() — returns RxDocument[]
+const docs = await myCollection.find({ selector: { age: { $gt: 18 } } }).exec();
+
+// findOne() — returns RxDocument | null
+const doc = await myCollection.findOne('hero1').exec();
+
+// findOne() throwing on missing
+const doc = await myCollection.findOne('hero1').exec(true);
+
+// findByIds() — returns Map<string, RxDocument>
+const map = await myCollection.findByIds(['hero1', 'hero2']).exec();
+
+// count() — returns number
+const count = await myCollection.count({ selector: { active: true } }).exec();
+```
+
+### Return value
+
+| Query type | Resolved type |
+|---|---|
+| `find()` | `RxDocument[]` |
+| `findOne()` | `RxDocument \| null` |
+| `findOne(true)` | `RxDocument` (throws if missing) |
+| `findByIds()` | `Map<string, RxDocument>` |
+| `count()` | `number` |
+
+---
+
+## query.$
+
+```typescript
+get $(): Observable<RxQueryResult>
+```
+
+An RxJS `Observable` that behaves like a `BehaviorSubject`: it emits the current result immediately on subscribe and re-emits whenever the underlying data changes. The [EventReduce algorithm](https://github.com/pubkey/event-reduce) optimizes these updates so the storage is not re-queried on every write.
+
+```typescript
+const sub = myCollection.find({ selector: { active: true } }).$.subscribe(docs => {
+  console.log('Active heroes:', docs.length);
+});
+
+await myCollection.insert({ id: 'hero3', name: 'Charlie', active: true });
+// -> emits again automatically
+
+sub.unsubscribe();
+```
+
+```typescript
+// Count query
+myCollection.count({ selector: { active: true } }).$.subscribe(count => {
+  console.log('Active count:', count); // number
+});
+```
+
+---
+
+## query.remove()
+
+```typescript
+query.remove(throwIfMissing?: boolean): Promise<RxQueryResult>
+```
+
+Removes all documents in the result set. On `findOne()` queries, pass `true` to throw when no document matches.
+
+```typescript
+// Remove all underage heroes
+const removed = await myCollection.find({
+  selector: { age: { $lt: 18 } }
+}).remove();
+
+// findOne with throw on missing
+const removed = await myCollection.findOne('hero1').remove(true);
+```
+
+### Return value
+
+<ResponseField name="result" type="Promise<RxQueryResult>">
+  The removed documents. `null` for `findOne()` when no document matches and `throwIfMissing` is not set.
+</ResponseField>
+
+---
+
+## query.update()
+
+```typescript
+query.update(updateObj: UpdateQuery<any>): Promise<RxQueryResult>
+```
+
+Runs an [MongoDB update operation](https://www.mongodb.com/docs/manual/reference/operator/update/) on every document in the result set. Requires the [update plugin](https://rxdb.info/rx-document.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+addRxPlugin(RxDBUpdatePlugin);
+
+await myCollection.find({ selector: { age: { $gt: 18 } } }).update({
+  $inc: { age: 1 }
+});
+```
+
+---
+
+## query.patch()
+
+```typescript
+query.patch(patch: Partial<RxDocType>): Promise<RxQueryResult>
+```
+
+Applies a patch to every document in the result set. Equivalent to calling `doc.patch()` on each document.
+
+```typescript
+await myCollection.find({ selector: { active: true } }).patch({
+  lastSeen: Date.now()
+});
+```
+
+---
+
+## query.incrementalPatch()
+
+```typescript
+query.incrementalPatch(patch: Partial<RxDocType>): Promise<RxQueryResult>
+```
+
+Same as `patch()` but uses the incremental write queue on each document to avoid conflicts.
+
+---
+
+## query.modify()
+
+```typescript
+query.modify(
+  mutationFunction: (data: RxDocType) => RxDocType | Promise<RxDocType>
+): Promise<RxQueryResult>
+```
+
+Passes each document's data to a mutation function and writes the returned value.
+
+```typescript
+await myCollection.find().modify(data => {
+  data.score = data.score * 2;
+  return data;
+});
+```
+
+---
+
+## query.incrementalModify()
+
+```typescript
+query.incrementalModify(
+  mutationFunction: ModifyFunction<RxDocType>
+): Promise<RxQueryResult>
+```
+
+Same as `modify()` but uses the incremental write queue on each document.
+
+---
+
+## query.doesDocumentDataMatch()
+
+```typescript
+query.doesDocumentDataMatch(docData: RxDocType): boolean
+```
+
+Returns `true` when the given document data object would be included in the query results. Does not apply `skip` or `limit`.
+
+```typescript
+const matches = myCollection.find({
+  selector: { age: { $gt: 18 } }
+}).doesDocumentDataMatch({ id: 'x', age: 25 }); // true
+```
+
+---
+
+## Query builder (sort, limit, skip)
+
+The `sort()`, `limit()`, and `skip()` chain methods require the [query-builder plugin](https://rxdb.info/rx-query.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBQueryBuilderPlugin } from 'rxdb/plugins/query-builder';
+addRxPlugin(RxDBQueryBuilderPlugin);
+```
+
+### query.sort()
+
+```typescript
+query.sort(params: string | MangoQuerySortPart<RxDocType>): RxQuery
+```
+
+Returns a new query with the given sort order applied. Each call appends to the sort. RxDB always appends the primary key as a final sort field to guarantee deterministic ordering.
+
+```typescript
+const sorted = await myCollection.find()
+  .sort('age')           // ascending
+  .sort('-name')         // descending (prefix with -)
+  .exec();
+
+// Object syntax
+const sorted2 = await myCollection.find()
+  .sort({ age: 'asc' })
+  .sort({ name: 'desc' })
+  .exec();
+```
+
+### query.limit()
+
+```typescript
+query.limit(amount: number | null): RxQuery
+```
+
+Returns a new query that returns at most `amount` documents. Pass `null` to remove a previously set limit.
+
+```typescript
+const first10 = await myCollection.find().limit(10).exec();
+```
+
+### query.skip()
+
+```typescript
+query.skip(amount: number | null): RxQuery
+```
+
+Returns a new query that skips the first `amount` documents. Pass `null` to remove a previously set skip.
+
+```typescript
+const page2 = await myCollection.find()
+  .sort('age')
+  .skip(20)
+  .limit(10)
+  .exec();
+```
+
+---
+
+## Selector operators
+
+RxDB uses a MongoDB-compatible [Mango Query](https://github.com/cloudant/mango) selector syntax. All operators are passed inside the `selector` property of a query object.
+
+### Comparison operators
+
+<AccordionGroup>
+  <Accordion title="$eq — equals">
+    Matches documents where the field equals the given value.
+
+    ```typescript
+    myCollection.find({ selector: { name: { $eq: 'Alice' } } })
+    // shorthand:
+    myCollection.find({ selector: { name: 'Alice' } })
+    ```
+  </Accordion>
+
+  <Accordion title="$ne — not equals">
+    Matches documents where the field does not equal the given value.
+
+    ```typescript
+    myCollection.find({ selector: { status: { $ne: 'deleted' } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$gt — greater than">
+    Matches documents where the field is greater than the given value.
+
+    ```typescript
+    myCollection.find({ selector: { age: { $gt: 18 } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$gte — greater than or equal">
+    Matches documents where the field is greater than or equal to the given value.
+
+    ```typescript
+    myCollection.find({ selector: { age: { $gte: 18 } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$lt — less than">
+    Matches documents where the field is less than the given value.
+
+    ```typescript
+    myCollection.find({ selector: { score: { $lt: 100 } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$lte — less than or equal">
+    Matches documents where the field is less than or equal to the given value.
+
+    ```typescript
+    myCollection.find({ selector: { score: { $lte: 100 } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$in — in array">
+    Matches documents where the field value is one of the values in the array.
+
+    ```typescript
+    myCollection.find({ selector: { status: { $in: ['active', 'pending'] } } })
+    ```
+  </Accordion>
+
+  <Accordion title="$nin — not in array">
+    Matches documents where the field value is not in the array.
+
+    ```typescript
+    myCollection.find({ selector: { status: { $nin: ['deleted', 'banned'] } } })
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Element operators
+
+<AccordionGroup>
+  <Accordion title="$exists — field existence">
+    Matches documents where the field exists (when `true`) or does not exist (when `false`).
+
+    ```typescript
+    // Has a nickname
+    myCollection.find({ selector: { nickname: { $exists: true } } })
+
+    // Missing a nickname
+    myCollection.find({ selector: { nickname: { $exists: false } } })
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Evaluation operators
+
+<AccordionGroup>
+  <Accordion title="$regex — regular expression">
+    Matches documents where the string field matches the regular expression. Use `$options` for flags. Pass the regex as a string — `RegExp` instances are not allowed.
+
+    ```typescript
+    // Contains 'foo'
+    myCollection.find({ selector: { name: { $regex: '.*foo.*' } } })
+
+    // Case-insensitive match
+    myCollection.find({
+      selector: { name: { $regex: '^alice$', $options: 'i' } }
+    })
+    ```
+
+    <Warning>
+      `$regex` cannot use an index and always performs a full document scan. Avoid it on large collections or use a lowercase meta-field with a `$eq` selector instead.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+### Logical operators
+
+<AccordionGroup>
+  <Accordion title="$and — logical AND">
+    Matches documents that satisfy all conditions in the array.
+
+    ```typescript
+    myCollection.find({
+      selector: {
+        $and: [
+          { age: { $gt: 18 } },
+          { active: { $eq: true } }
+        ]
+      }
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="$or — logical OR">
+    Matches documents that satisfy at least one condition in the array.
+
+    ```typescript
+    myCollection.find({
+      selector: {
+        $or: [
+          { name: { $eq: 'Alice' } },
+          { name: { $exists: false } }
+        ]
+      }
+    })
+    ```
+  </Accordion>
+
+  <Accordion title="$not — logical NOT">
+    Inverts the condition.
+
+    ```typescript
+    myCollection.find({
+      selector: {
+        age: { $not: { $gt: 18 } }
+      }
+    })
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Specifying an index
+
+By default the query planner picks an index automatically. You can override this when you know a better index exists.
+
+```typescript
+const query = myCollection.find({
+  selector: {
+    age: { $gt: 18 },
+    gender: { $eq: 'm' }
+  },
+  // Force the compound index ['gender', 'age']
+  index: ['gender', 'age']
+});
+```
+
+<Tip>
+  Specifying the index manually can improve performance when the query planner selects a suboptimal index. The primary key is always appended automatically to every index, so you do not need to include it.
+</Tip>
+
+---
+
+## Query immutability
+
+`RxQuery` instances are immutable. Chaining methods returns a **new** query object rather than modifying the original.
+
+```typescript
+const baseQuery = myCollection.find().where('age').gt(18);
+
+// This does NOT modify baseQuery
+baseQuery.sort('name');
+const results = await baseQuery.exec();
+// results are NOT sorted by name
+
+// Correct approach
+const sortedQuery = baseQuery.sort('name');
+const sortedResults = await sortedQuery.exec();
+```
+
+---
+
+## isRxQuery()
+
+```typescript
+function isRxQuery(obj: any): boolean
+```
+
+Returns `true` when the argument is an `RxQuery` instance.
+
+```typescript
+import { isRxQuery } from 'rxdb';
+console.log(isRxQuery(myCollection.find())); // true
+```

@@ -1,0 +1,242 @@
+---
+title: "Installation"
+description: "Install RxDB, choose a storage plugin for your runtime, configure dev mode and schema validation, and set up framework-specific polyfills."
+keywords: ["rxdb install", "rxdb npm", "rxdb setup", "rxdb storage plugins", "rxdb configuration"]
+---
+
+## Install the package
+
+<CodeGroup>
+
+```bash npm
+npm install rxdb rxjs
+```
+
+```bash yarn
+yarn add rxdb rxjs
+```
+
+```bash pnpm
+pnpm add rxdb rxjs
+```
+
+</CodeGroup>
+
+`rxjs` is a required peer dependency. RxDB uses RxJS observables for reactive queries and change streams throughout its API.
+
+## Import
+
+Import from the main `rxdb` package to access core APIs:
+
+```typescript
+import { createRxDatabase, addRxPlugin } from 'rxdb';
+```
+
+You can also import from the granular plugin paths to reduce bundle size:
+
+```typescript
+import { createRxDatabase } from 'rxdb/plugins/core';
+```
+
+## Choose a storage
+
+RxDB stores data through a pluggable `RxStorage` interface. Choose the storage that matches your runtime. Each is imported from its own plugin path.
+
+### Browser storages
+
+<CardGroup cols={2}>
+  <Card title="LocalStorage" icon="browser">
+    Simplest browser setup. Small bundle, works everywhere `localStorage` is available. Best for small datasets.
+
+    ```typescript
+    import { getRxStorageLocalstorage }
+      from 'rxdb/plugins/storage-localstorage';
+
+    const storage = getRxStorageLocalstorage();
+    ```
+  </Card>
+  <Card title="Dexie.js" icon="database">
+    Wraps IndexedDB. A reliable default for medium-sized browser datasets. Free to use.
+
+    ```typescript
+    import { getRxStorageDexie }
+      from 'rxdb/plugins/storage-dexie';
+
+    const storage = getRxStorageDexie();
+    ```
+  </Card>
+</CardGroup>
+
+### Mobile and desktop storages
+
+<CardGroup cols={2}>
+  <Card title="SQLite (trial)" icon="mobile">
+    For React Native, Capacitor, Electron, and Node.js. Free trial available.
+
+    ```typescript
+    import {
+        getRxStorageSQLiteTrial,
+        getSQLiteBasicsNodeNative
+    } from 'rxdb/plugins/storage-sqlite';
+    import { DatabaseSync } from 'node:sqlite';
+
+    const storage = getRxStorageSQLiteTrial({
+        sqliteBasics: getSQLiteBasicsNodeNative(DatabaseSync)
+    });
+    ```
+  </Card>
+  <Card title="Expo Filesystem (premium)" icon="layers">
+    React Native and Expo apps. Superior performance via OPFS JSI bindings.
+
+    ```typescript
+    import { getRxStorageExpoAsync }
+      from 'rxdb-premium/plugins/storage-filesystem-expo';
+
+    const storage = getRxStorageExpoAsync();
+    ```
+  </Card>
+</CardGroup>
+
+### Server storages
+
+<CardGroup cols={2}>
+  <Card title="In-memory" icon="zap">
+    No persistence. Useful for testing or short-lived server processes.
+
+    ```typescript
+    import { getRxStorageMemory }
+      from 'rxdb/plugins/storage-memory';
+
+    const storage = getRxStorageMemory();
+    ```
+  </Card>
+  <Card title="Filesystem (Node.js)" icon="server">
+    Persists data to the local filesystem. For Node.js server applications.
+
+    ```typescript
+    import { getRxStorageFilesystemNode }
+      from 'rxdb-premium/plugins/storage-filesystem-node';
+
+    const storage = getRxStorageFilesystemNode({
+        basePath: './mydata'
+    });
+    ```
+  </Card>
+</CardGroup>
+
+<Note>
+  Additional storages are available for MongoDB, FoundationDB, DenoKV, OPFS, Workers, Sharding, and Memory-Mapped use cases. See the [Storage](/rx-storage) section for the complete list.
+</Note>
+
+### Storage selection guide
+
+| Runtime | Recommended free storage | Recommended premium storage |
+|---|---|---|
+| Browser (small data) | LocalStorage | IndexedDB premium |
+| Browser (medium+ data) | Dexie.js | IndexedDB premium |
+| React Native / Expo | SQLite trial | Expo Filesystem |
+| Electron | SQLite trial | SQLite premium |
+| Capacitor | LocalStorage | SQLite premium |
+| Node.js | In-memory | Filesystem Node |
+
+## Dev mode
+
+The dev-mode plugin adds runtime checks, readable error messages, and schema/query validation. Enable it during development and exclude it from production builds.
+
+```typescript
+import { addRxPlugin } from 'rxdb/plugins/core';
+import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+
+addRxPlugin(RxDBDevModePlugin);
+```
+
+### Conditional import pattern
+
+```typescript
+async function createDb() {
+    if (process.env.NODE_ENV !== 'production') {
+        const { RxDBDevModePlugin } = await import('rxdb/plugins/dev-mode');
+        addRxPlugin(RxDBDevModePlugin);
+    }
+    const db = await createRxDatabase({ /* ... */ });
+    return db;
+}
+```
+
+<Warning>
+  The dev-mode plugin increases bundle size and reduces write performance. Never use it in production.
+</Warning>
+
+### Suppress the dev-mode warning
+
+By default, dev mode prints a `console.warn()` so you notice if it is accidentally included in a production build. To suppress the warning intentionally:
+
+```typescript
+import { disableWarnings } from 'rxdb/plugins/dev-mode';
+disableWarnings();
+```
+
+## Schema validation
+
+Schema validation wraps any `RxStorage` and checks that all written documents conform to the collection's JSON Schema. It is a storage wrapper, not a plugin.
+
+```typescript
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+const storage = wrappedValidateAjvStorage({
+    storage: getRxStorageDexie()
+});
+```
+
+Two validators are available:
+
+| Validator | Package | Notes |
+|---|---|---|
+| AJV | `rxdb/plugins/validate-ajv` | Faster, uses `eval()` internally |
+| z-schema | `rxdb/plugins/validate-z-schema` | No `eval()`, safe under strict CSP |
+
+Use `validate-z-schema` if your deployment environment has a Content Security Policy that disallows `unsafe-eval`.
+
+## Polyfills
+
+### `global` variable
+
+Webpack-based bundlers (including Angular's default build pipeline) may throw `Uncaught ReferenceError: global is not defined` because some RxDB dependencies expect the Node.js `global` variable to be defined. Add this to your polyfill file:
+
+```typescript
+(window as any).global = window;
+(window as any).process = {
+    env: { DEBUG: undefined },
+};
+```
+
+### Babel polyfills
+
+If you need to support older browsers, install and import the Babel polyfill:
+
+```bash
+npm install @babel/polyfill --save
+```
+
+```typescript
+import '@babel/polyfill';
+```
+
+## Latest development build
+
+To use the latest unreleased commit from the repository:
+
+```json
+{
+  "dependencies": {
+    "rxdb": "git+https://git@github.com/pubkey/rxdb.git#commitHash"
+  }
+}
+```
+
+Replace `commitHash` with the hash from the latest [build commit](https://github.com/pubkey/rxdb/search?q=build&type=Commits).
+
+## Example projects
+
+The [examples directory](https://github.com/pubkey/rxdb/tree/master/examples) in the repository contains CI-tested projects for Angular, React, React Native, Ionic, Electron, and other frameworks. Use these as a reference for framework-specific configuration.

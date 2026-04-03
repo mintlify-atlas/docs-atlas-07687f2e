@@ -1,0 +1,264 @@
+---
+title: RxDocument
+description: Work with individual documents — read fields, apply patches and updates, observe changes, and manage document lifecycle.
+keywords: ['rxdb', 'document', 'patch', 'update', 'modify', 'remove', 'observable', 'toJSON', 'immutable']
+---
+
+An `RxDocument` represents a single JSON document stored in a [collection](/rx-collection). You get `RxDocument` instances as the return value of inserts and upserts, or as results from [queries](/rx-query).
+
+RxDB wraps plain JSON in `RxDocument` instances to enable reactive field observables, proxy-based property access, and conflict-safe update methods. Documents fetched multiple times without intervening writes are automatically de-duplicated in memory.
+
+## Reading document data
+
+### Direct property access
+
+All schema fields are available as getters directly on the document instance.
+
+```javascript
+const doc = await myCollection.findOne('alice').exec();
+
+const name = doc.name;          // direct field access
+const nested = doc.address.city; // nested fields also work
+```
+
+### get()
+
+Retrieves a field by path string. Encrypted fields are automatically decrypted.
+
+```javascript
+const name = doc.get('name');
+const city = doc.get('address.city');
+```
+
+### toJSON()
+
+Returns the document data as an immutable plain JSON object.
+
+```javascript
+const json = doc.toJSON();
+console.dir(json);
+// { id: 'alice', name: 'Alice', age: 30 }
+```
+
+Pass `true` to include internal meta fields:
+
+```javascript
+const json = doc.toJSON(true);
+// {
+//   id: 'alice',
+//   name: 'Alice',
+//   _deleted: false,
+//   _attachments: {},
+//   _rev: '1-aklsdjfhaklsdjhf...'
+// }
+```
+
+### toMutableJSON()
+
+Returns a deep-cloned, mutable copy of the document data. Use this when you need to modify the object before passing it elsewhere. Deep cloning is expensive — only call it when necessary.
+
+```javascript
+const json = doc.toMutableJSON();
+json.name = 'Bob'; // safe to mutate
+```
+
+## Updating documents
+
+### patch()
+
+Overwrites specific fields. Set a field to `undefined` to remove it.
+
+```javascript
+await doc.patch({
+  name: 'Steve',
+  age: undefined  // removes the age field
+});
+```
+
+### modify()
+
+Passes the current document data to a function that returns the new data.
+
+```javascript
+await doc.modify((data) => {
+  data.age = data.age + 1;
+  data.name = 'Updated Name';
+  return data;
+});
+```
+
+### update()
+
+Updates using [MongoDB update syntax](https://docs.mongodb.com/manual/reference/operator/update-field/). Requires the `update` plugin.
+
+```javascript
+import { addRxPlugin } from 'rxdb';
+import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+addRxPlugin(RxDBUpdatePlugin);
+
+await doc.update({
+  $inc: { age: 1 },         // increment age by 1
+  $set: { name: 'foobar' }  // set name
+});
+```
+
+### remove()
+
+Marks the document as deleted. It will no longer appear in queries. The document is not immediately purged from storage — deleted documents are cleaned up automatically by RxDB's internal cleanup process.
+
+```javascript
+await doc.remove();
+```
+
+### Atomic update and remove
+
+Set `_deleted: true` inside a modify or update operation to both change data and remove the document in the same atomic write. Useful when replication requires a `deletedAt` timestamp:
+
+```typescript
+await doc.update({
+  $set: {
+    deletedAt: new Date().getTime(),
+    _deleted: true
+  }
+});
+
+await doc.modify(data => {
+  data.deletedAt = Date.now();
+  data._deleted = true;
+  return data;
+});
+```
+
+## Conflict-safe incremental updates
+
+Non-incremental write methods (`patch`, `modify`, `update`) throw a `409 CONFLICT` error when called on an outdated document instance (one that was modified since it was last fetched). Use the incremental variants to avoid this — they always fetch the latest state before applying the change.
+
+```javascript
+// Safe even when the document was modified concurrently
+await doc.incrementalPatch({ age: 100 });
+
+await doc.incrementalModify(data => {
+  data.age = data.age + 1;
+  return data;
+});
+
+await doc.incrementalUpdate({
+  $inc: { age: 1 }
+});
+
+await doc.incrementalRemove();
+```
+
+## Observing documents
+
+### document.$
+
+An RxJS `Observable` that emits the current document state every time it changes. The latest state is emitted immediately on subscription.
+
+```javascript
+doc.$.subscribe(currentDoc => {
+  console.log('Current name:', currentDoc.name);
+});
+```
+
+### Field observables
+
+Every field on the document has a corresponding `$`-suffixed observable. The current value is emitted on subscription and again whenever the field changes.
+
+```javascript
+// Subscribe using get$()
+doc.get$('name').subscribe(newName => {
+  console.log('Name changed to:', newName);
+});
+
+// Or use the auto-generated property observable
+doc.name$.subscribe(newName => {
+  console.log('Name changed to:', newName);
+});
+```
+
+Apply field changes and watch them propagate:
+
+```javascript
+let currentName;
+doc.name$.subscribe(n => currentName = n);
+
+await doc.incrementalPatch({ name: 'foobar2' });
+console.log(currentName); // 'foobar2'
+```
+
+### deleted$
+
+Emits `true` when the document is removed, `false` otherwise.
+
+```javascript
+doc.deleted$.subscribe(isDeleted => {
+  console.log('Deleted:', isDeleted);
+});
+
+await doc.remove();
+// logs: Deleted: true
+```
+
+### deleted (getter)
+
+Synchronous read of the current deleted state.
+
+```javascript
+console.log(doc.deleted); // false
+await doc.remove();
+console.log(doc.deleted); // true
+```
+
+## Getting the latest state
+
+### getLatest()
+
+Returns the most recent `RxDocument` instance for this document from the in-memory cache.
+
+```javascript
+const doc = await myCollection.findOne('alice').exec();
+await doc.incrementalPatch({ age: 20 });
+
+const latest = doc.getLatest();
+console.log(latest.age); // 20
+console.log(doc.age);    // still 10 — original instance is immutable
+```
+
+## Document immutability and lifecycle
+
+**RxDocument instances are immutable snapshots.** Each instance holds the document state at the time it was fetched or written. Modifying a document creates a new instance — the original is unchanged.
+
+```javascript
+const doc = await myCollection.findOne('alice').exec();
+console.log(doc.age); // 10
+
+await doc.incrementalPatch({ age: 20 });
+
+console.log(doc.age);             // 10 — original unchanged
+console.log(doc.getLatest().age); // 20 — get the updated instance
+```
+
+**RxDB de-duplicates instances.** When the same document is fetched multiple times without intervening writes, RxDB returns the same instance in memory.
+
+**How to work with live data.** For components that need to react to changes, subscribe to `doc.$` instead of holding a static reference. Treat `RxDocument` instances like plain JSON snapshots — valid at the moment of retrieval.
+
+**Avoiding conflict errors.** When you hold a document reference and another operation modifies that document, calling non-incremental write methods on the old instance throws `CONFLICT`. Use the `incremental*` variants or call `getLatest()` before writing.
+
+### Methods are bound to the instance
+
+All `RxDocument` methods are automatically bound. You do not need `.bind(doc)`.
+
+```javascript
+const { patch } = doc;
+await patch({ name: 'Alice' }); // works — already bound to doc
+```
+
+### isRxDocument()
+
+Returns `true` if the given object is an `RxDocument` instance.
+
+```javascript
+import { isRxDocument } from 'rxdb';
+const is = isRxDocument(myObj);
+```

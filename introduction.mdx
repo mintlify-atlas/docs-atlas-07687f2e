@@ -1,0 +1,102 @@
+---
+title: "Introduction"
+description: "RxDB is a fast, local-first, reactive NoSQL database for JavaScript. Store data on the client, query it reactively, and sync with any backend."
+keywords: ["rxdb", "local-first", "reactive database", "offline-first", "javascript database", "nosql"]
+---
+
+RxDB (Reactive Database) is a local-first NoSQL database for JavaScript applications. It stores data directly on the client — in the browser, in React Native, in Electron, or on a Node.js server — and exposes every query as an RxJS observable. Your UI stays in sync automatically whenever the underlying data changes, without polling or manual refresh logic.
+
+## Local-first
+
+In a local-first architecture, reads and writes go directly to a database on the same device as the application. The network becomes an optional synchronization channel rather than a required dependency.
+
+This means:
+- Queries are fast because they never wait on a network round-trip.
+- The app works fully offline and catches up when connectivity is restored.
+- The UI reflects state immediately, without latency from a remote server.
+
+RxDB implements this model by running a full NoSQL database on the client and providing a replication protocol to sync with any backend when a connection is available.
+
+## Reactive queries
+
+Every query in RxDB returns an RxJS `Observable`. You subscribe to the query result once, and RxDB pushes updated results whenever the underlying data changes — whether that change comes from a local write, another browser tab, or an incoming replication event.
+
+```typescript
+db.todos.find({ selector: { done: { $eq: false } } })
+  .$.subscribe(todos => {
+    // Called immediately with current results, then again on every change
+    renderTodoList(todos);
+  });
+```
+
+This eliminates the pattern of fetching data once and manually deciding when to re-fetch. You declare what data your UI needs and RxDB keeps it current.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Reactive queries" icon="bolt">
+    Every `find()` call returns an observable. Subscribe once and receive updated results automatically whenever data changes — locally, across tabs, or after replication.
+  </Card>
+  <Card title="Offline-first" icon="wifi-off">
+    Reads and writes work without a network connection. The replication engine queues changes and syncs them when the device comes back online, with built-in conflict resolution.
+  </Card>
+  <Card title="Pluggable storage" icon="database">
+    Swap the storage engine without changing application code. Use LocalStorage or Dexie.js in the browser, SQLite in React Native or Electron, MongoDB or FoundationDB on the server.
+  </Card>
+  <Card title="Replication with any backend" icon="arrow-right-arrow-left">
+    Built-in plugins for CouchDB, Firestore, Supabase, MongoDB, GraphQL, WebRTC, WebSocket, and plain HTTP. Write a custom replication handler for anything else.
+  </Card>
+  <Card title="Multi-tab support" icon="layout">
+    Leader election ensures only one browser tab runs replication at a time. All tabs share state and receive reactive updates from writes made in any other tab.
+  </Card>
+  <Card title="TypeScript" icon="file-code">
+    Full TypeScript support. Define your document shape once and get typed collections, typed query results, and typed ORM methods throughout your application.
+  </Card>
+</CardGroup>
+
+## How RxDB compares to alternatives
+
+| | RxDB | PouchDB | Dexie.js | WatermelonDB |
+|---|---|---|---|---|
+| Reactive queries | Yes | No | No | Yes |
+| Pluggable storage | Yes | Limited | No | Yes |
+| Replication plugins | Many | CouchDB only | None | Custom only |
+| TypeScript support | Full | Partial | Full | Full |
+| Runs in browser | Yes | Yes | Yes | No |
+| Runs in React Native | Yes | Yes | No | Yes |
+| Runs in Node.js | Yes | Yes | No | No |
+
+**Compared to PouchDB**: RxDB is not a PouchDB fork. It has reactive queries, a modular storage layer, and does not couple you to the CouchDB replication protocol. PouchDB replication is available as one of many RxDB replication plugins.
+
+**Compared to Dexie.js**: Dexie.js is a thin wrapper around IndexedDB with no built-in reactivity or replication. RxDB uses Dexie.js as one of its available storage backends while adding the full reactive and replication layer on top.
+
+**Compared to WatermelonDB**: WatermelonDB targets React Native specifically. RxDB runs in browsers, React Native, Electron, Node.js, Deno, and Bun. Both support reactive queries.
+
+## Supported runtimes
+
+<CardGroup cols={3}>
+  <Card title="Browser" icon="globe">
+    LocalStorage, Dexie.js (IndexedDB), OPFS, premium IndexedDB storage
+  </Card>
+  <Card title="React Native & Expo" icon="mobile">
+    SQLite, Expo Filesystem OPFS JSI bindings
+  </Card>
+  <Card title="Electron" icon="monitor">
+    SQLite, Node.js filesystem storage
+  </Card>
+  <Card title="Node.js" icon="server">
+    MongoDB, FoundationDB, SQLite, filesystem, in-memory
+  </Card>
+  <Card title="Deno & Bun" icon="terminal">
+    DenoKV, in-memory, Dexie.js
+  </Card>
+  <Card title="Capacitor" icon="layers">
+    SQLite, LocalStorage
+  </Card>
+</CardGroup>
+
+## Next steps
+
+<Card title="Quickstart" icon="rocket" href="/quickstart">
+  Build a working reactive app in minutes: install RxDB, pick a storage, create a database, run queries, and set up replication.
+</Card>

@@ -1,0 +1,335 @@
+---
+title: RxCollection
+description: Store, query, and observe documents of the same type. Learn insert, find, upsert, remove, hooks, and reactive observables.
+keywords: ['rxdb', 'collection', 'insert', 'find', 'upsert', 'remove', 'hooks', 'observable', 'bulkInsert']
+---
+
+An `RxCollection` stores documents of the same type and exposes methods for inserting, querying, updating, and removing them. Each collection belongs to an [RxDatabase](/rx-database) and has its own [schema](/rx-schema).
+
+## Creating a collection
+
+Call `addCollections()` on your database. You can create multiple collections in a single call.
+
+```javascript
+const collections = await db.addCollections({
+  humans: {
+    schema: mySchema,
+    statics: {},                      // optional — ORM functions on the collection
+    methods: {},                      // optional — ORM functions on each document
+    attachments: {},                  // optional — ORM functions for attachments
+    options: {},                      // optional — custom parameters for plugins
+    migrationStrategies: {},          // optional — required when schema version > 0
+    autoMigrate: true,                // optional — default: true
+    cacheReplacementPolicy: fn,       // optional — custom cache policy
+    conflictHandler: fn               // optional — custom conflict handler
+  },
+  animals: {
+    schema: animalSchema
+  }
+});
+```
+
+Access collections directly on the database object:
+
+```javascript
+const collection = db.humans;
+console.log(collections.humans === db.humans); // true
+```
+
+<Note>
+  Collection names must match `^[a-z][a-z0-9]*$`. Two collections in the same database cannot share a name. The open-source version of RxDB limits concurrent open collections to 13. If you need more, use the [premium package](https://rxdb.info/premium/).
+</Note>
+
+## Inserting documents
+
+### insert()
+
+Inserts a new document, validates it against the schema, and encrypts any encrypted fields. Returns the new `RxDocument`.
+
+```javascript
+const doc = await myCollection.insert({
+  name: 'foo',
+  lastname: 'bar'
+});
+```
+
+### insertIfNotExists()
+
+Inserts only when no document with the same primary key exists. Returns either the newly inserted document or the pre-existing one.
+
+```javascript
+const doc = await myCollection.insertIfNotExists({
+  name: 'foo',
+  lastname: 'bar'
+});
+```
+
+### bulkInsert()
+
+Insert many documents at once. Significantly faster than calling `insert()` in a loop. Returns an object with `success` and `error` arrays.
+
+```javascript
+const result = await myCollection.bulkInsert([
+  { name: 'foo1', lastname: 'bar1' },
+  { name: 'foo2', lastname: 'bar2' }
+]);
+
+// result:
+// {
+//   success: [RxDocument, RxDocument],
+//   error: []
+// }
+```
+
+<Note>
+  `bulkInsert()` does not throw when individual documents fail validation. Errors are returned in the `error` array instead. It also does not roll back already-inserted documents when others fail.
+</Note>
+
+## Querying documents
+
+### find()
+
+Creates an [RxQuery](/rx-query) with a MongoDB-style selector. Returns an array of matching documents when executed.
+
+```javascript
+// Find all humans older than 18
+const docs = await myCollection
+  .find({
+    selector: {
+      age: { $gt: 18 }
+    }
+  })
+  .exec();
+
+// Using the query-builder plugin
+import { RxDBQueryBuilderPlugin } from 'rxdb/plugins/query-builder';
+addRxPlugin(RxDBQueryBuilderPlugin);
+
+const docs = await myCollection.find().where('age').gt(18).exec();
+```
+
+### findOne()
+
+Returns a single `RxDocument` or `null`. Pass a primary key string as a shorthand.
+
+```javascript
+// By selector
+const doc = await myCollection.findOne({
+  selector: { name: 'alice' }
+}).exec();
+
+// By primary key
+const doc = await myCollection.findOne('alice').exec();
+```
+
+### findByIds()
+
+Retrieve many documents by their primary key in a single efficient call. Returns a `Map` from primary key to document. Documents that do not exist or are deleted are not included.
+
+```javascript
+const ids = ['alice', 'bob', 'carol'];
+const docsMap = await myCollection.findByIds(ids);
+
+const alice = docsMap.get('alice');
+```
+
+<Note>
+  The returned `Map` does not guarantee the same ordering as the input `ids` array.
+</Note>
+
+### count()
+
+Creates a count query that returns the number of matching documents without fetching their data.
+
+```javascript
+const query = myCollection.count({
+  selector: {
+    age: { $gt: 18 }
+  }
+});
+
+const total = await query.exec(); // number
+query.$.subscribe(n => console.log('Count:', n));
+```
+
+See [RxQuery](/rx-query) for query selectors, sort, limit, skip, and reactive observables.
+
+## Upserting documents
+
+### upsert()
+
+Inserts the document if it does not exist, or overwrites it if it does. Returns the new or updated `RxDocument`.
+
+When a document already exists, inline attachments in the upsert data are merged with existing attachments by default. Pass `{ deleteExistingAttachments: true }` to replace all existing attachments.
+
+```javascript
+const doc = await myCollection.upsert({
+  name: 'foo',
+  lastname: 'bar2'
+});
+
+// Replace existing attachments instead of merging
+const doc2 = await myCollection.upsert(docData, {
+  deleteExistingAttachments: true
+});
+```
+
+### bulkUpsert()
+
+Upsert multiple documents at once. Returns `success` and `error` arrays.
+
+```javascript
+const result = await myCollection.bulkUpsert([
+  { name: 'foo', lastname: 'bar2' },
+  { name: 'bar', lastname: 'foo2' }
+]);
+// { success: [RxDocument, RxDocument], error: [] }
+```
+
+### incrementalUpsert()
+
+Prevents `409 Conflict` errors when multiple upsert calls target the same document concurrently. Each call is queued and applied after the previous one completes.
+
+```javascript
+// These would throw a 409 conflict error:
+myCollection.upsert(docData);
+myCollection.upsert(docData);
+
+// These queue safely:
+myCollection.incrementalUpsert(docData);
+myCollection.incrementalUpsert(docData);
+await myCollection.incrementalUpsert(docData);
+```
+
+## Removing documents
+
+### bulkRemove()
+
+Remove multiple documents by primary key or by passing `RxDocument` instances.
+
+```javascript
+// By primary key
+const result = await myCollection.bulkRemove(['primary1', 'primary2']);
+// { success: [RxDocument, RxDocument], error: [] }
+
+// By document instance (better performance when you already have them)
+const result = await myCollection.bulkRemove([myDoc1, myDoc2]);
+```
+
+### remove()
+
+Removes all documents, all schema versions, and all stored data for this collection. The collection can be re-created afterward.
+
+```javascript
+await myCollection.remove();
+```
+
+## Observing changes
+
+### collection.$
+
+Emits every change event on the collection as an RxJS `Observable`.
+
+```javascript
+myCollection.$.subscribe(changeEvent => console.dir(changeEvent));
+```
+
+Subscribe to specific event types using dedicated observables:
+
+```javascript
+myCollection.insert$.subscribe(e => console.log('inserted', e));
+myCollection.update$.subscribe(e => console.log('updated', e));
+myCollection.remove$.subscribe(e => console.log('removed', e));
+```
+
+## Collection hooks
+
+Hooks let you run functions before or after documents are created, saved, or removed. Register hooks with `addHook()`.
+
+Valid hook timings (`when`): `'pre'`, `'post'`
+
+Valid hook events (`key`): `'insert'`, `'save'`, `'remove'`, `'create'`
+
+```javascript
+// Pre-insert: runs before a document is written to storage
+myCollection.addHook('pre', 'insert', function(docData) {
+  docData.createdAt = new Date().toISOString();
+});
+
+// Post-insert: receives the RxDocument after it is written
+myCollection.addHook('post', 'insert', function(docData, rxDocument) {
+  console.log('Inserted:', rxDocument.primary);
+});
+
+// Pre-save: runs before updates are written
+myCollection.addHook('pre', 'save', function(docData) {
+  docData.updatedAt = new Date().toISOString();
+});
+
+// Post-remove: receives the removed RxDocument
+myCollection.addHook('post', 'remove', function(docData, rxDocument) {
+  console.log('Removed:', rxDocument.primary);
+});
+```
+
+### Async hooks
+
+Return a `Promise` from a hook to make it async. The operation waits for the promise to resolve.
+
+```javascript
+myCollection.addHook('pre', 'insert', async function(docData) {
+  docData.hash = await computeHash(docData.content);
+});
+```
+
+### Parallel hooks
+
+Pass `true` as the fourth argument to run a hook in parallel with other registered hooks of the same type.
+
+```javascript
+myCollection.addHook('post', 'insert', myHookFn, true /* parallel */);
+```
+
+## Lifecycle methods
+
+### collection.close()
+
+Removes the collection's JavaScript instance and frees memory. Does not delete stored data. The collection can be re-added with `addCollections()`.
+
+```javascript
+await myCollection.close();
+```
+
+### onClose / onRemove
+
+Register cleanup callbacks that run when the collection is closed or removed. These fire across browser tabs.
+
+```javascript
+myCollection.onClose.push(() => console.log('Collection closed'));
+myCollection.onRemove.push(() => console.log('Collection removed'));
+```
+
+## Import / export
+
+Requires the `json-dump` plugin.
+
+```javascript
+import { addRxPlugin } from 'rxdb';
+import { RxDBJsonDumpPlugin } from 'rxdb/plugins/json-dump';
+addRxPlugin(RxDBJsonDumpPlugin);
+
+// Export all documents
+const json = await myCollection.exportJSON();
+
+// Import into a collection
+await myCollection.importJSON(json);
+```
+
+### isRxCollection()
+
+Returns `true` if the given object is an `RxCollection` instance.
+
+```javascript
+import { isRxCollection } from 'rxdb';
+const is = isRxCollection(myObj);
+```

@@ -1,0 +1,218 @@
+---
+title: "CRDT"
+description: "Use Conflict-free Replicated Data Types (CRDTs) to automatically merge concurrent document changes without manual conflict resolution."
+---
+
+In distributed systems, two clients can write to the same document simultaneously or while offline. When those writes are later replicated, a conflict arises. RxDB normally resolves conflicts through a [conflict handler](https://rxdb.info/replication.html#conflict-handling) that you define. The default handler keeps the master state and discards the fork state.
+
+The CRDT plugin offers an alternative: all document writes are recorded as operations in a structured format stored inside the document itself. When a conflict occurs, the CRDT conflict handler merges the operations in a deterministic order automatically, with no manual intervention required.
+
+## How CRDT operations work
+
+Every write to a CRDT-enabled document is represented as a NoSQL-style update operation — the same operators used by MongoDB and the [RxDB update plugin](https://rxdb.info/rx-document.html#update). RxDB uses the [mingo](https://github.com/kofrasa/mingo) library to apply these operators.
+
+```typescript
+// example CRDT operation
+const myCRDTOperation = {
+    $inc: { points: 1 },    // increment points by 1
+    $set: { modified: true } // set modified to true
+};
+```
+
+### Supported operators
+
+`$min`, `$max`, `$inc`, `$set`, `$unset`, `$push`, `$addToSet`, `$pop`, `$pullAll`, `$rename`
+
+For operator semantics, see the [MongoDB update operator documentation](https://www.mongodb.com/docs/manual/reference/operator/update/).
+
+## Setup
+
+<Steps>
+  <Step title="Add the CRDT plugin">
+    ```typescript
+    import { addRxPlugin } from 'rxdb';
+    import { RxDBcrdtPlugin } from 'rxdb/plugins/crdt';
+    addRxPlugin(RxDBcrdtPlugin);
+    ```
+  </Step>
+
+  <Step title="Define the schema with a CRDT field">
+    Use `getCRDTSchemaPart()` to get the correct JSON Schema fragment for the CRDT storage field. Add `crdt` options pointing to that field.
+
+    ```typescript
+    import { getCRDTSchemaPart } from 'rxdb/plugins/crdt';
+
+    const mySchema = {
+        version: 0,
+        primaryKey: 'id',
+        type: 'object',
+        properties: {
+            id: {
+                type: 'string',
+                maxLength: 100
+            },
+            points: {
+                type: 'number',
+                maximum: 100,
+                minimum: 0
+            },
+            crdts: getCRDTSchemaPart() // stores the CRDT operation history
+        },
+        required: ['id', 'points'],
+        crdt: {
+            field: 'crdts'  // name of the field above
+        }
+    };
+    ```
+
+    <Warning>
+    Do not set a custom `conflictHandler` on a CRDT-enabled collection. The plugin installs its own conflict handler automatically.
+    </Warning>
+  </Step>
+
+  <Step title="Create the collection">
+    ```typescript
+    import { createRxDatabase } from 'rxdb';
+    import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+    const db = await createRxDatabase({
+        name: 'heroesdb',
+        storage: getRxStorageLocalstorage()
+    });
+
+    await db.addCollections({
+        users: { schema: mySchema }
+    });
+    ```
+  </Step>
+</Steps>
+
+## Writing documents
+
+### insertCRDT()
+
+Inserts a document using a CRDT operation. When you call `insert()` on a CRDT-enabled collection, it maps the insert to an equivalent `$set` operation automatically — the two forms below are identical:
+
+```typescript
+// standard insert (automatically mapped to a CRDT $set)
+await db.users.insert({ id: 'alice', points: 0 });
+
+// explicit CRDT insert
+await db.users.insertCRDT({
+    ifMatch: {
+        $set: { id: 'alice', points: 0 }
+    }
+});
+```
+
+Use `insertCRDT()` directly for conditional insert logic:
+
+```typescript
+await db.users.insertCRDT({
+    selector: {
+        id: { $exists: false }  // only run if the document did not exist
+    },
+    ifMatch: {
+        $set: { id: 'foo', points: 1 }
+    },
+    ifNotMatch: {
+        $inc: { points: 1 }  // document existed — increment instead
+    }
+});
+```
+
+### updateCRDT()
+
+Applies a CRDT operation to an existing document:
+
+```typescript
+const myDocument = await db.users.findOne('alice').exec();
+
+await myDocument.updateCRDT({
+    ifMatch: {
+        $inc: { points: 1 }
+    }
+});
+```
+
+### Conditional operations
+
+Use `selector` to control whether an operation runs based on the current document state:
+
+```typescript
+await myDocument.updateCRDT({
+    selector: {
+        points: { $lt: 100 }  // only run if points < 100
+    },
+    ifMatch: {
+        $inc: { points: 1 }
+    },
+    ifNotMatch: {
+        // optional: operation to run when selector does not match
+    }
+});
+```
+
+### Multiple operations at once
+
+Pass an array to apply several CRDT operations in a single atomic document write:
+
+```typescript
+await myDocument.updateCRDT([
+    {
+        selector: { /* ... */ },
+        ifMatch: { /* ... */ }
+    },
+    {
+        selector: { /* ... */ },
+        ifMatch: { /* ... */ }
+    }
+]);
+```
+
+### Deleting documents
+
+Set `_deleted: true` in a CRDT operation. Calling `doc.remove()` does the same thing automatically when CRDTs are active.
+
+```typescript
+await doc.updateCRDT({
+    ifMatch: {
+        $set: { _deleted: true }
+    }
+});
+
+// equivalent
+await doc.remove();
+```
+
+## CRDT with replication
+
+CRDT operations are stored as a regular document field. When replicating, this field must be replicated alongside the other document properties. Any backend that writes to CRDT-enabled documents must also append a CRDT operation to that field. In [dev mode](https://rxdb.info/dev-mode.html), RxDB will throw an error if a document's properties do not match the result of applying all recorded CRDT operations.
+
+## When not to use CRDTs
+
+- When merge decisions require user interaction or business context that cannot be expressed as static JSON operators.
+- When your data model includes fields that cannot be merged additively or set-based.
+
+If conflicts are infrequent or require domain-specific logic, a custom [conflict handler](https://rxdb.info/replication.html#conflict-handling) is often simpler. Conflict handlers work with plain document states and give you full control over which version wins.
+
+```typescript
+// Example: merge different fields from two conflicting states
+const mergeFieldsHandler = {
+    isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    resolve: (input) => ({
+        ...input.realMasterState,
+        name: input.newDocumentState.name ?? input.realMasterState.name,
+        score: Math.max(input.newDocumentState.score, input.realMasterState.score)
+    })
+};
+```
+
+## CRDT vs conflict handlers
+
+| | CRDT | Conflict handler |
+|---|---|---|
+| Merge logic | Automatic, deterministic | Custom JavaScript function |
+| Flexibility | Limited to supported operators | Any logic |
+| Debugging | Complex (operation history) | Straightforward (plain state) |
+| Best for | Frequent offline writes, numeric/set updates | Domain-specific merge rules, user interaction |

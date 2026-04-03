@@ -1,97 +1,121 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "RxDB — Local-First Reactive Database for JavaScript"
+description: "A fast, local-first, reactive NoSQL database for JavaScript applications. Store data locally, sync in real time, and build offline-capable apps across browsers, React Native, Electron, and Node.js."
 ---
 
-## Setting up
+RxDB is a local-first NoSQL database for JavaScript applications. It stores data directly on the client, exposes every query as an RxJS observable so your UI stays in sync automatically, and replicates with any backend when a connection is available.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Build a working reactive app in minutes with storage, queries, and real-time updates.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="download" href="/installation">
+    Install RxDB and pick the right storage for your runtime.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="book" href="/rx-database">
+    Understand RxDatabase, RxCollection, RxDocument, and RxQuery.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/rx-database">
+    Full type signatures and parameters for every public API.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why RxDB
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Reactive by default" icon="bolt">
+    Every query returns an RxJS observable. Subscribe once and your UI updates automatically whenever the underlying data changes — across tabs, workers, or after replication.
+  </Card>
+  <Card title="Offline-first" icon="wifi-slash">
+    Reads and writes work without a network connection. The replication engine catches up automatically when the device comes back online, with built-in conflict resolution.
+  </Card>
+  <Card title="Pluggable storage" icon="database">
+    Swap the storage engine without changing your application code. Use IndexedDB, SQLite, OPFS, MongoDB, FoundationDB, or in-memory storage depending on your runtime.
+  </Card>
+  <Card title="Any backend" icon="arrow-right-arrow-left">
+    Replicate with CouchDB, Firestore, Supabase, MongoDB, GraphQL, WebRTC, WebSocket, or any custom HTTP endpoint.
+  </Card>
+  <Card title="Multi-tab support" icon="window-restore">
+    Built-in leader election ensures only one tab runs replication at a time, reducing server load and preventing write conflicts across browser tabs.
+  </Card>
+  <Card title="TypeScript first" icon="file-code">
+    Full TypeScript support with inferred document types from your JSON Schema definition.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Supported runtimes
 
-## Need inspiration?
+<CardGroup cols={3}>
+  <Card title="Browser" icon="globe" href="/storage-browser">
+    IndexedDB, OPFS, LocalStorage, Dexie.js
+  </Card>
+  <Card title="React Native & Expo" icon="mobile" href="/storage-mobile">
+    SQLite, Expo Filesystem
+  </Card>
+  <Card title="Electron" icon="desktop" href="/storage-mobile">
+    SQLite, Filesystem Node
+  </Card>
+  <Card title="Node.js" icon="server" href="/storage-server">
+    MongoDB, FoundationDB, SQLite, Filesystem
+  </Card>
+  <Card title="Deno & Bun" icon="terminal" href="/storage-server">
+    DenoKV, in-memory, Dexie.js
+  </Card>
+  <Card title="Capacitor" icon="layer-group" href="/storage-mobile">
+    SQLite, LocalStorage
+  </Card>
+</CardGroup>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
+## Get started
+
+<Steps>
+  <Step title="Install RxDB">
+    ```bash
+    npm install rxdb rxjs
+    ```
+  </Step>
+  <Step title="Create a database with storage">
+    ```typescript
+    import { createRxDatabase } from 'rxdb';
+    import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+    const db = await createRxDatabase({
+      name: 'myapp',
+      storage: getRxStorageDexie()
+    });
+    ```
+  </Step>
+  <Step title="Add a collection and insert documents">
+    ```typescript
+    await db.addCollections({
+      todos: {
+        schema: {
+          version: 0,
+          primaryKey: 'id',
+          type: 'object',
+          properties: {
+            id: { type: 'string', maxLength: 100 },
+            name: { type: 'string' },
+            done: { type: 'boolean' }
+          },
+          required: ['id', 'name', 'done']
+        }
+      }
+    });
+
+    await db.todos.insert({ id: 'todo1', name: 'Learn RxDB', done: false });
+    ```
+  </Step>
+  <Step title="Subscribe to live queries">
+    ```typescript
+    db.todos.find({ selector: { done: { $eq: false } } })
+      .$.subscribe(todos => {
+        console.log('Active todos:', todos.length);
+      });
+    ```
+  </Step>
+</Steps>
+
+<Card title="Continue to the full Quickstart" icon="arrow-right" href="/quickstart">
+  The quickstart covers storage selection, dev mode, schema validation, CRUD operations, and replication setup.
 </Card>

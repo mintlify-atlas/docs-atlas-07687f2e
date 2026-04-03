@@ -1,0 +1,286 @@
+---
+title: "Migration"
+description: "Migrate RxDB data when schemas change or when switching between storage backends."
+---
+
+RxDB provides two distinct migration mechanisms:
+
+- **Schema migration** — transforms existing documents to match a new schema version.
+- **Storage migration** — moves all data from one storage backend to another.
+
+Run these migrations separately. Never change the schema at the same time as migrating storage.
+
+---
+
+## Schema migration
+
+When you change the structure of a collection's schema, you must increment the schema `version` and provide `migrationStrategies` that transform documents from the old version to the new one.
+
+### Install the plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBMigrationSchemaPlugin } from 'rxdb/plugins/migration-schema';
+addRxPlugin(RxDBMigrationSchemaPlugin);
+```
+
+### Bump the schema version
+
+Set `version` to the next integer. A schema at version `0` (the default) requires no migration strategies. Every version above `0` requires a migration function for each version increment.
+
+```typescript
+const messageSchemaV1 = {
+    version: 1,  // was 0
+    primaryKey: 'id',
+    type: 'object',
+    properties: {
+        id: { type: 'string', maxLength: 100 },
+        time: { type: 'number' }  // was a date string, now a unix timestamp
+    },
+    required: ['id']
+};
+```
+
+### Provide migration strategies
+
+Pass a `migrationStrategies` object when adding the collection. Each key is a version number. The function receives the old document and must return the transformed document, or `null` to delete it.
+
+```typescript
+await myDatabase.addCollections({
+    messages: {
+        schema: messageSchemaV1,
+        migrationStrategies: {
+            // transform from version 0 to version 1
+            1: function(oldDoc) {
+                oldDoc.time = new Date(oldDoc.time).getTime(); // date string to unix timestamp
+                return oldDoc;
+            }
+        }
+    }
+});
+```
+
+Migration strategies can be asynchronous:
+
+```typescript
+await myDatabase.addCollections({
+    messages: {
+        schema: messageSchemaV2,
+        migrationStrategies: {
+            1: function(oldDoc) {
+                oldDoc.time = new Date(oldDoc.time).getTime();
+                return oldDoc;
+            },
+            // transform from version 1 to version 2 with an async lookup
+            2: async function(oldDoc) {
+                const response = await fetch(
+                    'https://myserver.com/api/countryByCoordinates/' + oldDoc.coordinates
+                );
+                oldDoc.senderCountry = await response.json();
+                return oldDoc;
+            }
+        }
+    }
+});
+```
+
+To remove documents instead of migrating them, return `null`:
+
+```typescript
+migrationStrategies: {
+    2: function(oldDoc) {
+        // drop documents older than a certain timestamp
+        if (oldDoc.time < 1486940585) return null;
+        return oldDoc;
+    }
+}
+```
+
+### Auto-migration
+
+By default, migration runs automatically when the collection is created — `addCollections()` waits for it to finish. For large datasets you can disable auto-migration and run it manually.
+
+```typescript
+const { messages: messageCol } = await myDatabase.addCollections({
+    messages: {
+        schema: messageSchemaV1,
+        autoMigrate: false,
+        migrationStrategies: {
+            1: async function(oldDoc) {
+                // long running operation
+                return oldDoc;
+            }
+        }
+    }
+});
+
+// check if migration is necessary
+const needed = await messageCol.migrationNeeded();
+if (!needed) return;
+
+// start migration (batch size: 10 documents in parallel)
+messageCol.startMigration(10);
+
+// observe migration progress
+messageCol.getMigrationState().$.subscribe({
+    next: state => console.dir(state),
+    error: err => console.error(err),
+    complete: () => console.log('migration done')
+});
+
+// emitted state shape:
+// {
+//   status: 'RUNNING' | 'DONE' | 'ERROR',
+//   count: { total: 50, handled: 0, percent: 0 }
+// }
+```
+
+To wait for migration as a promise:
+
+```typescript
+await messageCol.migratePromise(10);
+```
+
+### Observing all migrations
+
+`RxDatabase.migrationStates()` returns an observable that emits the state of every collection migration. Use this when collections are added dynamically.
+
+```typescript
+myDatabase.migrationStates().subscribe(allStates => {
+    allStates.forEach(migrationState => {
+        console.log('migrating:', migrationState.collection.name);
+    });
+});
+```
+
+### Schema default values are not auto-applied
+
+When a new schema version adds a field with a `default` value, that default is **not** applied automatically during migration. Your migration strategy must set the field explicitly.
+
+```typescript
+const messageSchemaV1 = {
+    version: 1,
+    primaryKey: 'id',
+    type: 'object',
+    properties: {
+        id: { type: 'string', maxLength: 100 },
+        text: { type: 'string' },
+        priority: { type: 'string', default: 'normal' }  // new field
+    },
+    required: ['id', 'text']
+};
+
+const migrationStrategies = {
+    1: function(oldDoc) {
+        // must set this explicitly — the schema default is not applied automatically
+        oldDoc.priority = 'normal';
+        return oldDoc;
+    }
+};
+```
+
+### Migrating attachments
+
+You can add, update, or remove [attachments](/attachments) during migration by mutating `oldDoc._attachments`.
+
+```typescript
+import { createBlob } from 'rxdb';
+
+const migrationStrategies = {
+    1: async function(oldDoc) {
+        // keep all existing attachments unchanged
+        return oldDoc;
+    },
+    2: async function(oldDoc) {
+        // delete all attachments
+        oldDoc._attachments = {};
+        return oldDoc;
+    },
+    3: async function(oldDoc) {
+        // replace the data of a single attachment
+        oldDoc._attachments.myFile.data = await createBlob(
+            'my new text',
+            oldDoc._attachments.myFile.content_type
+        );
+        return oldDoc;
+    }
+};
+```
+
+---
+
+## Storage migration
+
+Storage migration moves all data from one `RxStorage` backend to another — for example, from LocalStorage to IndexedDB, or from an older RxDB major version to a newer one.
+
+<Warning>
+Never change the schema at the same time as running a storage migration. Run storage migration first, then run schema migration afterwards.
+</Warning>
+
+### Basic usage
+
+```typescript
+import { migrateStorage } from 'rxdb/plugins/migration-storage';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+import { getRxStorageLocalstorage } from 'rxdb-old/plugins/storage-localstorage';
+
+// Create the new database with a different name
+const db = await createRxDatabase({
+    name: 'myNewDatabase',
+    storage: getRxStorageIndexedDB(),
+    multiInstance: false
+});
+
+await migrateStorage({
+    database: db,
+    oldDatabaseName: 'myOldDatabaseName',
+    oldStorage: getRxStorageLocalstorage(),
+    batchSize: 500,
+    parallel: false,  // true to migrate all collections in parallel
+    afterMigrateBatch: (input) => {
+        console.log('batch processed');
+    }
+});
+```
+
+<Info>
+Only collections that exist in the new database when `migrateStorage()` is called are migrated. Collections present in the old database but not defined in the new one are skipped.
+</Info>
+
+### Migrate from an older RxDB major version
+
+Install the old RxDB version under an alias in `package.json`:
+
+```json
+{
+    "dependencies": {
+        "rxdb-old": "npm:rxdb@14.17.1"
+    }
+}
+```
+
+Then use the old storage in the migration call:
+
+```typescript
+import { migrateStorage } from 'rxdb/plugins/migration-storage';
+import { getRxStorageLocalstorage } from 'rxdb-old/plugins/storage-localstorage';
+
+await migrateStorage({
+    database: db,
+    oldDatabaseName: 'myOldDatabaseName',
+    oldStorage: getRxStorageLocalstorage(),
+    batchSize: 500,
+    parallel: false,
+    afterMigrateBatch: (input) => {
+        console.log('storage migration: batch processed');
+    }
+});
+```
+
+### Multi-tab behavior
+
+In a multi-instance environment (like a browser with multiple tabs), exactly one tab runs migration for each collection. Migration state events from `migrationState.$` are also propagated between tabs.
+
+### Migration and replication
+
+If you use any replication plugin, migration also runs on the internal replication state storage and migrates all `assumedMasterState` documents. After migration, you do not need to restart replication from scratch. The replication pull checkpoint is not migrated — your backend must remain compatible with pull checkpoints from older schema versions.

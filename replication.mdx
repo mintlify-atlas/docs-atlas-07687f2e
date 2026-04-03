@@ -1,0 +1,439 @@
+---
+title: "Replication"
+description: "Sync RxDB collections with any backend using the checkpoint-based replication engine. Supports offline-first, conflict resolution, and multi-tab coordination."
+---
+
+The RxDB sync engine provides real-time, two-way replication between client collections and a backend server. The backend does not need to be another RxDB instance — you can replicate against a custom REST endpoint, GraphQL API, CouchDB, Firestore, Supabase, MongoDB, or any other infrastructure.
+
+The engine is designed for [local-first](https://rxdb.info/offline-first.html) apps: the local database continues to work while the device is offline, then resumes replication once the connection is restored.
+
+## Design goals
+
+- **Git-like document model** — each document write tracks the previous state so conflicts can be detected and resolved deterministically.
+- **Complex logic stays in RxDB** — the server only needs to implement three simple endpoints; conflict handling, retry logic, and offline/online switching are all managed client-side.
+- **Compatible with any backend** — because the server is "dumb", you can front PostgreSQL, MongoDB, or any other store.
+- **Batch transfers** — documents are grouped into batches for faster transfer and better compression.
+- **Offline-first** — clients write locally while offline; changes are pushed when reconnected, without data loss.
+- **Multi-tab** — when running in multiple browser tabs, only one tab runs the replication at a time via leader election.
+
+## How document sync works
+
+At the document level the sync works like git. The fork (client) accumulates writes and must be reconciled with the master (server) before pushing:
+
+```
+A---B-----------D   master / server state
+     \         /
+      B---C---D     fork / client state
+```
+
+1. Client pulls latest state `B` from the server.
+2. Client makes local changes `C` and `D`.
+3. Client pushes by sending its assumed master state `B` and new state `D`.
+4. If the server's current state matches `B`, it accepts `D` as the new master.
+5. If the server has advanced to a different state, a conflict is returned and resolved on the client.
+
+## Transfer-level protocol
+
+The server must expose three primitives:
+
+| Primitive | Direction | Description |
+|---|---|---|
+| `pullHandler` | server → client | Returns all documents written after a given checkpoint, plus the new checkpoint. |
+| `pushHandler` | client → server | Accepts an array of `{assumedMasterState, newForkState}` rows. Returns conflicting master states (empty array if no conflicts). |
+| `pullStream$` | server → client | Observable that emits batches of server writes in real time. |
+
+```
+    +--------+                             +--------+
+    |        | pullHandler()               |        |
+    |        |-------------------->        |        |
+    |        |                             |        |
+    | Client | pushHandler()               | Server |
+    |        |-------------------->        |        |
+    |        |                             |        |
+    |        |   pullStream$               |        |
+    |        |   <-------------------------|        |
+    +--------+                             +--------+
+```
+
+## Replication modes
+
+### Checkpoint iteration
+
+Used on the first sync or when the client comes back online. The client repeatedly calls `pullHandler` with the last known checkpoint until the server returns fewer documents than the batch size, signaling that it has caught up.
+
+A checkpoint is a subset of fields from the last-pulled document — typically `{id, updatedAt}`. The server uses this to return only newer documents.
+
+### Event observation
+
+Once the client is caught up, it switches to observing the `pullStream$` for real-time changes. If the stream is interrupted, the client emits a `RESYNC` event and falls back to checkpoint iteration.
+
+## Data layout requirements
+
+Two requirements must hold on the server:
+
+1. **Documents are deterministically sortable by last write time.** Use a combination of `updatedAt` (timestamp) and `id` (primary key) to break ties.
+2. **Documents are never hard-deleted.** Set `_deleted: true` instead so deletions replicate to all clients.
+
+```ts
+const docData = {
+    id: 'foobar',
+    name: 'Alice',
+    lastName: 'Wilson',
+    updatedAt: 1564483474, // unix timestamp for sorting
+    _deleted: false        // soft-delete flag
+};
+```
+
+If your backend uses a different field name for deletion, set `deletedField` in the replication options.
+
+## Starting a replication
+
+Call `replicateRxCollection()` to start replication on a single collection:
+
+```ts
+import { replicateRxCollection } from 'rxdb/plugins/replication';
+import { lastOfArray } from 'rxdb';
+
+const replicationState = await replicateRxCollection({
+    collection: myRxCollection,
+
+    // Identifies this replication run — include the server URL
+    replicationIdentifier: 'my-rest-replication-to-https://example.com/api/sync',
+
+    // true = live, ongoing replication (default)
+    // false = sync once, then stop
+    live: true,
+
+    // Milliseconds to wait before retrying a failed request (default 5000)
+    retryTime: 5 * 1000,
+
+    // Wait until this instance is the leader before replicating (default true)
+    waitForLeadership: true,
+
+    // Start immediately (default true). Set false to call replicationState.start() manually.
+    autoStart: true,
+
+    // Map a custom deleted field name on the server side (default '_deleted')
+    deletedField: '_deleted',
+
+    push: {
+        async handler(docs) {
+            const rawResponse = await fetch('https://example.com/api/sync/push', {
+                method: 'POST',
+                headers: {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ docs })
+            });
+            // Return conflicting master states, or empty array
+            return rawResponse.json();
+        },
+        batchSize: 5,
+
+        // Optional: transform documents before pushing. Return null to skip a document.
+        modifier: d => d,
+
+        // Optional: delay before starting the next upstream cycle
+        waitBeforePersist: () => new Promise(resolve => requestIdleCallback(resolve))
+    },
+
+    pull: {
+        async handler(lastCheckpoint, batchSize) {
+            const minTimestamp = lastCheckpoint ? lastCheckpoint.updatedAt : 0;
+            const response = await fetch(
+                `https://example.com/api/sync/` +
+                `?minUpdatedAt=${minTimestamp}` +
+                `&limit=${batchSize}`
+            );
+            const documentsFromRemote = await response.json();
+            return {
+                documents: documentsFromRemote,
+                checkpoint: documentsFromRemote.length === 0
+                    ? lastCheckpoint
+                    : {
+                        id: lastOfArray(documentsFromRemote).id,
+                        updatedAt: lastOfArray(documentsFromRemote).updatedAt
+                    }
+            };
+        },
+        batchSize: 10,
+        modifier: d => d,
+
+        // Required for live=true — an observable that emits server changes
+        stream$: pullStream$.asObservable()
+    }
+});
+```
+
+### Setting up the pull stream
+
+The `pull.stream$` observable delivers real-time server changes to the client. Here is an example using a WebSocket:
+
+```ts
+import { Subject } from 'rxjs';
+
+const pullStream$ = new Subject();
+let firstOpen = true;
+
+function connectSocket() {
+    const socket = new WebSocket('wss://example.com/api/sync/stream');
+
+    // Each message must look like:
+    // { documents: [...], checkpoint: { id, updatedAt } }
+    socket.onmessage = event => pullStream$.next(event.data);
+
+    socket.onclose = () => connectSocket();
+    socket.onerror = () => socket.close();
+
+    socket.onopen = () => {
+        if (firstOpen) {
+            firstOpen = false;
+        } else {
+            // Missed events while offline — trigger checkpoint iteration
+            pullStream$.next('RESYNC');
+        }
+    };
+}
+
+connectSocket();
+```
+
+Server-Sent Events (SSE) is another common transport for the pull stream — see the [HTTP replication](/replication-http) page for a complete example.
+
+## Conflict handling
+
+When two clients (or a client and the server) modify the same document concurrently, a conflict arises:
+
+```
+A---B1---C1---X    master / server state
+     \       /
+      B1---C2      fork / client state
+```
+
+The client pushes `B1 → C2`, but the server's current state is `C1`, so it rejects the push and returns `C1`. RxDB calls the collection's `conflictHandler` to produce a merged state `D`, which is then pushed again:
+
+```
+A---B1---C1---X---D    master / server state
+     \       / \ /
+      B1---C2---D      fork / client state
+```
+
+The default conflict handler always discards the fork and keeps the master state. To use a custom handler, set `conflictHandler` when calling `addCollections()`:
+
+```ts
+import { deepEqual } from 'rxdb/plugins/utils';
+
+const myCustomConflictHandler = {
+    isEqual(a, b) {
+        // Return true when both states are equivalent (no conflict)
+        return deepEqual(a, b);
+    },
+    resolve(input) {
+        const { realMasterState, newDocumentState } = input;
+        // Merge fields — here we prefer the client's value for 'name'
+        // and the server's value for everything else
+        return Object.assign({}, realMasterState, {
+            name: newDocumentState.name
+        });
+    }
+};
+
+await myDatabase.addCollections({
+    humans: {
+        schema: mySchema,
+        conflictHandler: myCustomConflictHandler
+    }
+});
+```
+
+## RxReplicationState API
+
+`replicateRxCollection()` returns an `RxReplicationState` with the following members:
+
+### Observables
+
+```ts
+// Documents received from the remote
+replicationState.received$.subscribe(doc => console.dir(doc));
+
+// Documents sent to the remote
+replicationState.sent$.subscribe(doc => console.dir(doc));
+
+// Errors from push/pull handlers
+replicationState.error$.subscribe(error => console.dir(error));
+
+// Emits true when the replication is canceled
+replicationState.canceled$.subscribe(bool => console.dir(bool));
+
+// Emits true while a cycle is running
+replicationState.active$.subscribe(bool => console.dir(bool));
+```
+
+### awaitInitialReplication()
+
+Resolves when the first full sync cycle completes. Avoid using this to block the UI — see the warning below.
+
+```ts
+await replicationState.awaitInitialReplication();
+```
+
+<Warning>
+Do not block the application on `awaitInitialReplication()` or `awaitInSync()`. When `multiInstance: true` and another tab holds leadership, these promises will not resolve until that tab closes. On an offline device, they will never resolve. Instead, store the last-in-sync time in a local document and read that.
+</Warning>
+
+```ts
+// Track the last time the replication was in sync
+await myCollection.insertLocal('last-in-sync', { time: 0 }).catch(() => {});
+replicationState.active$.pipe(
+    mergeMap(async () => {
+        await replicationState.awaitInSync();
+        await myCollection.upsertLocal('last-in-sync', { time: Date.now() });
+    })
+).subscribe();
+
+// Block the UI only if the last sync was less than 24 hours ago
+const oneDay = 1000 * 60 * 60 * 24;
+await firstValueFrom(
+    myCollection.getLocal$('last-in-sync').pipe(
+        filter(d => d.get('time') > (Date.now() - oneDay))
+    )
+);
+```
+
+### awaitInSync()
+
+Resolves when `awaitInitialReplication()` has resolved, all local data is replicated, and no cycle is running or retrying.
+
+```ts
+await replicationState.awaitInSync();
+```
+
+### reSync()
+
+Triggers a `RESYNC` that forces the replication into checkpoint iteration mode until the client is caught up. Use this when your backend cannot provide a `pull.stream$`, or in tests.
+
+```ts
+replicationState.reSync();
+
+// Poll every 10 seconds when no stream is available
+setInterval(() => replicationState.reSync(), 10 * 1000);
+```
+
+### pause() / start()
+
+```ts
+await replicationState.pause();
+await replicationState.start(); // resume
+```
+
+### cancel()
+
+Stops the replication permanently and cleans up resources.
+
+```ts
+await replicationState.cancel();
+```
+
+### remove()
+
+Cancels the replication and deletes its stored metadata, forcing a full re-sync on the next start. Does not delete collection documents.
+
+```ts
+await replicationState.remove();
+```
+
+### isStopped() / isPaused()
+
+```ts
+replicationState.isStopped(); // true if canceled or finished
+replicationState.isPaused();  // true if paused
+```
+
+### Custom initial checkpoint
+
+Skip documents that were already present before the replication started:
+
+```ts
+// Push only documents newer than the last local checkpoint
+let lastLocalCheckpoint;
+myCollection.checkpoint$.subscribe(cp => (lastLocalCheckpoint = cp));
+
+const replicationState = replicateRxCollection({
+    collection: myCollection,
+    replicationIdentifier: 'my-replication',
+    push: {
+        handler: myPushHandler,
+        initialCheckpoint: lastLocalCheckpoint
+    }
+});
+```
+
+```ts
+// Pull only documents newer than a remote checkpoint
+const lastRemoteCheckpoint = await (
+    await fetch('http://example.com/pull-checkpoint')
+).json();
+
+const replicationState = replicateRxCollection({
+    collection: myCollection,
+    replicationIdentifier: 'my-replication',
+    pull: {
+        handler: myPullHandler,
+        initialCheckpoint: lastRemoteCheckpoint
+    }
+});
+```
+
+## Multi-tab support
+
+When RxDB runs in multiple browser tabs, only one tab replicates at a time. This reduces server load and avoids duplicate requests. The [leader election plugin](/leader-election) manages which tab is active.
+
+Set `waitForLeadership: false` to force every tab to replicate independently.
+
+## Error handling
+
+All handler errors are emitted on `error$` and retried after `retryTime`. Use the error stream to react to specific status codes:
+
+```ts
+replicationState.error$.subscribe(error => {
+    if (
+        error.parameters.errors &&
+        error.parameters.errors[0] &&
+        error.parameters.errors[0].code === 426
+    ) {
+        // Server requires a newer client version
+        location.reload();
+    }
+});
+```
+
+## Partial sync
+
+You can run multiple replication states on the same collection, each scoped to a different data subset. This keeps local storage lean and reduces network overhead. See the [partial sync pattern](/replication#partial-sync-with-rxdb) for a detailed example.
+
+## Available replication plugins
+
+<CardGroup cols={2}>
+  <Card title="HTTP replication" icon="globe" href="/replication-http">
+    Replicate with any HTTP server using pull, push, and Server-Sent Events.
+  </Card>
+  <Card title="GraphQL replication" icon="circle-nodes" href="/replication-graphql">
+    Replicate with a GraphQL endpoint using query builders and subscriptions.
+  </Card>
+  <Card title="WebRTC P2P replication" icon="wifi" href="/replication-webrtc">
+    Replicate directly between browsers and devices without a central server.
+  </Card>
+  <Card title="CouchDB replication" icon="database" href="/replication-couchdb">
+    Replicate with a CouchDB endpoint using the RxDB sync engine.
+  </Card>
+  <Card title="Firestore replication" icon="fire" href="/replication-firestore">
+    Replicate with a Firebase Cloud Firestore collection.
+  </Card>
+  <Card title="Supabase replication" icon="bolt" href="/replication-supabase">
+    Replicate with a Supabase (Postgres) table via PostgREST and Realtime.
+  </Card>
+  <Card title="MongoDB replication" icon="leaf" href="/replication-mongodb">
+    Replicate with a MongoDB collection via Change Streams and RxServer.
+  </Card>
+</CardGroup>

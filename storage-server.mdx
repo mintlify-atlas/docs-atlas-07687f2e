@@ -1,0 +1,286 @@
+---
+title: "Server storage"
+description: "Use RxDB on Node.js, Deno, and server-side environments with Memory, MongoDB, FoundationDB, DenoKV, or Filesystem storage."
+keywords: ["server storage", "nodejs database", "mongodb rxdb", "foundationdb", "denokv", "memory storage", "rxdb server"]
+---
+
+RxDB supports several storage options for server-side and Node.js environments. The right choice depends on whether you need persistence, distribution, or the fastest possible in-process speed.
+
+| Storage | Persistent | Use case |
+|---|---|---|
+| Memory | No | Unit tests, SSR, caching, fast in-process queries |
+| Node.js Filesystem | Yes | Standalone Node.js processes, simpler than SQLite |
+| MongoDB | Yes | Scalable server-side storage with a managed database |
+| FoundationDB | Yes | Distributed, fault-tolerant multi-node deployments |
+| DenoKV | Yes | Deno runtime with global edge distribution |
+
+---
+
+## Memory
+
+The Memory storage keeps all data in JavaScript arrays and objects in the current process. There is no disk I/O, no serialization, and no external dependencies. It is the fastest RxDB storage available.
+
+**When to use it:**
+- Unit tests and CI/CD pipelines — each test starts clean without filesystem cleanup.
+- Server-side rendering — populate a database state and render without writing to disk.
+- Caching layers for real-time data processing.
+
+### Installation
+
+```bash
+npm install rxdb
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+
+const db = await createRxDatabase({
+    name: 'exampledb',
+    storage: getRxStorageMemory()
+});
+```
+
+### Constraints
+
+- **No persistence**: All data is lost when the process exits.
+- **Memory limits**: The dataset must fit in available RAM.
+
+<Tip>
+  You can simulate multi-tab behavior in a single Node.js process by creating multiple `RxDatabase` instances with the same name and `ignoreDuplicate: true`. They share the same memory state.
+</Tip>
+
+---
+
+## Node.js Filesystem
+
+The Filesystem Node storage is built on the [Node.js `fs` API](https://nodejs.org/api/fs.html). It stores data as JSON files on disk and is faster than the SQLite storage with a simpler setup. Multiple Node.js processes can use the same database folder when `multiInstance: true` is set.
+
+**When to use it:** Standalone Node.js applications or Electron apps where you want file-based persistence without the overhead of SQLite.
+
+<Note>
+  The Filesystem Node storage is a premium plugin. See the [RxDB Premium](https://rxdb.info/premium/) page for access.
+</Note>
+
+### Installation
+
+```bash
+npm install rxdb rxdb-premium
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageFilesystemNode } from 'rxdb-premium/plugins/storage-filesystem-node';
+import path from 'path';
+
+const db = await createRxDatabase({
+    name: 'exampledb',
+    storage: getRxStorageFilesystemNode({
+        basePath: path.join(__dirname, 'my-database-folder'),
+        /**
+         * Set inWorker: true if you use this storage
+         * together with the Worker plugin.
+         */
+        inWorker: false
+    })
+});
+```
+
+<Note>
+  The Filesystem Node storage serializes each collection as separate JSON/text files in the `basePath` directory. It does not produce a single `.sqlite`-style file. For a single-file architecture, use the [SQLite storage](/storage-mobile) instead.
+</Note>
+
+---
+
+## MongoDB
+
+The MongoDB storage uses a [MongoDB](https://www.mongodb.com/) database as the underlying engine. It works with a plain MongoDB server, a replica set, a sharded cluster, or MongoDB Atlas.
+
+**When to use it:** Server-side Node.js applications that need a managed, scalable persistent store with MongoDB's operational tooling.
+
+### Installation
+
+```bash
+npm install rxdb mongodb
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageMongoDB } from 'rxdb/plugins/storage-mongodb';
+
+const db = await createRxDatabase({
+    name: 'exampledb',
+    storage: getRxStorageMongoDB({
+        /**
+         * MongoDB connection string.
+         * @link https://www.mongodb.com/docs/manual/reference/connection-string/
+         */
+        connection: 'mongodb://localhost:27017,localhost:27018,localhost:27019'
+    })
+});
+```
+
+### Limitations
+
+- Running multiple Node.js servers against the same MongoDB database is not currently supported.
+- [RxDB attachments](https://rxdb.info/rx-attachment.html) are not supported.
+- All writes to the database must come through RxDB. External writes bypass the metadata that RxDB maintains and can cause undefined behavior. Read queries from outside RxDB are safe.
+
+---
+
+## FoundationDB
+
+The FoundationDB storage uses [FoundationDB](https://www.foundationdb.org/) as the underlying engine. FoundationDB is a distributed key-value store that provides high performance, fault tolerance, and ACID transactions across clusters.
+
+**When to use it:** Distributed server deployments where you need strong consistency, horizontal scalability, and fault tolerance.
+
+### Installation
+
+<Steps>
+  <Step title="Install the FoundationDB client CLI">
+    Follow the [FoundationDB getting started guide](https://apple.github.io/foundationdb/getting-started-linux.html) to install the client on your system.
+  </Step>
+  <Step title="Install the Node.js bindings">
+    ```bash
+    npm install foundationdb rxdb
+    ```
+
+    This installs `v2.x.x`, which is compatible with FoundationDB server and client `v7.3.x`.
+  </Step>
+</Steps>
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageFoundationDB } from 'rxdb/plugins/storage-foundationdb';
+
+const db = await createRxDatabase({
+    name: 'exampledb',
+    storage: getRxStorageFoundationDB({
+        /**
+         * API version of the FoundationDB cluster.
+         * FoundationDB is backwards compatible across versions.
+         * If in doubt, set this to 720.
+         */
+        apiVersion: 720,
+        /**
+         * Path to the FoundationDB cluster file.
+         * Leave empty to use the default location.
+         * (optional)
+         */
+        clusterFile: '/path/to/fdb.cluster',
+        /**
+         * Number of documents fetched per batch request.
+         * Tune this for your access patterns.
+         * (optional, default=50)
+         */
+        batchSize: 50
+    })
+});
+```
+
+### Running FoundationDB with Docker
+
+For local development and CI, run FoundationDB in a Docker container:
+
+```bash
+# Pull and start the container
+docker pull foundationdb/foundationdb:7.3.59
+docker run -d \
+    --name rxdb-foundationdb \
+    --network host \
+    -e FDB_NETWORKING_MODE=host \
+    foundationdb/foundationdb:7.3.59
+
+# Copy the cluster file
+sudo mkdir -p /etc/foundationdb
+docker cp rxdb-foundationdb:/var/fdb/fdb.cluster /etc/foundationdb/fdb.cluster
+
+# Configure the database
+fdbcli --exec "configure new single memory" --timeout 30
+```
+
+### Multi-instance limitation
+
+FoundationDB does not expose a change stream, so running multiple Node.js processes against the same cluster simultaneously is not supported.
+
+---
+
+## DenoKV
+
+The DenoKV storage runs on the [Deno Key Value Store](https://deno.com/kv) API. It is strongly consistent and globally replicated across up to 35 regions on [Deno Deploy](https://deno.com/deploy).
+
+**When to use it:** Deno applications, especially those deployed on Deno Deploy where you want low-latency reads close to users worldwide.
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDenoKV } from 'rxdb/plugins/storage-denokv';
+
+const db = await createRxDatabase({
+    name: 'exampledb',
+    storage: getRxStorageDenoKV({
+        /**
+         * Consistency level: 'strong' or 'eventual'.
+         * (optional, default='strong')
+         */
+        consistencyLevel: 'strong',
+        /**
+         * Path passed to Deno.openKv().
+         * (optional, default='')
+         */
+        openKvPath: './foobar',
+        /**
+         * Batch size for bulk operations.
+         * (optional, default=100)
+         */
+        batchSize: 100
+    })
+});
+```
+
+### Multi-instance behavior
+
+When using the DenoKV storage on Deno Deploy, set `multiInstance: true` (the default) so that change events are shared across Deploy instances via the Deno BroadcastChannel API.
+
+When using other RxDB storages (not DenoKV) inside a Deno app, set `multiInstance: false` to prevent mixing events between instances that do not share data:
+
+```ts
+// DenoKV-based database — events shared across instances
+const denoKvDb = await createRxDatabase({
+    name: 'denokvdatabase',
+    storage: getRxStorageDenoKV(),
+    multiInstance: true // default, can be omitted
+});
+
+// Non-DenoKV database in Deno — events not shared
+const fsDb = await createRxDatabase({
+    name: 'fsdatabase',
+    storage: getRxStorageFilesystemNode(),
+    multiInstance: false
+});
+```
+
+### Reducing cloud costs
+
+Instead of running all queries against DenoKV directly, you can replicate a DenoKV database into a local or in-memory RxDB instance. Queries then run locally, which reduces read operations billed against your DenoKV quota.
+
+```ts
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+
+// Local replica for fast queries
+const localDb = await createRxDatabase({
+    name: 'local-replica',
+    storage: getRxStorageMemory(),
+    multiInstance: false
+});
+// Then set up RxDB replication between the DenoKV database and localDb
+```

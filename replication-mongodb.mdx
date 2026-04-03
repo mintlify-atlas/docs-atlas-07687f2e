@@ -1,0 +1,230 @@
+---
+title: "MongoDB replication"
+description: "Replicate RxDB collections with MongoDB using Change Streams and RxServer. Supports Atlas and self-hosted replica sets with real-time, offline-first sync."
+---
+
+The MongoDB replication plugin syncs an [RxCollection](/rx-collection) with a MongoDB collection. It uses [MongoDB Change Streams](https://www.mongodb.com/docs/manual/changeStreams/) for real-time updates and integrates with [RxServer](https://rxdb.info/rx-server.html) to expose replication endpoints to client devices.
+
+The plugin is powered by the [RxDB sync engine](/replication), which manages conflict detection and resolution, incremental checkpoints, and offline/online transitions automatically.
+
+## Key features
+
+- Two-way replication between MongoDB and RxDB collections
+- Offline-first with automatic incremental re-sync
+- Real-time updates via MongoDB Change Streams
+- Conflict resolution handled by the RxDB sync engine
+- Supports MongoDB Atlas and self-hosted replica sets
+
+## Architecture
+
+MongoDB replication uses a three-tier model:
+
+1. **Client** — an RxDB-powered app (browser, mobile, desktop) with a local database.
+2. **RxServer** — a Node.js server that bridges the client and MongoDB.
+3. **MongoDB** — the source of truth, running as a replica set.
+
+The client connects to RxServer over WebSocket or HTTP. RxServer replicates with MongoDB via the driver and Change Streams, then forwards those changes to connected clients.
+
+<Note>
+  The MongoDB plugin runs in Node.js environments only. Browsers cannot connect directly to MongoDB because MongoDB uses a binary wire protocol, not HTTP. RxServer acts as the bridge.
+</Note>
+
+## Setup
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    npm install rxdb rxdb-server mongodb --save
+    ```
+  </Step>
+
+  <Step title="Start a MongoDB server">
+    A [replica set](https://www.mongodb.com/docs/manual/tutorial/deploy-replica-set/) is required because Change Streams are only available on replica sets and sharded clusters.
+
+    <Tabs>
+      <Tab title="Shell">
+        ```bash
+        mongod --replSet rs0 --bind_ip_all
+        ```
+      </Tab>
+      <Tab title="Docker">
+        ```bash
+        docker run \
+          -p 27017:27017 -p 27018:27018 -p 27019:27019 \
+          --rm --name rxdb-mongodb \
+          mongo:8.0.4 mongod --replSet rs0 --bind_ip_all
+        ```
+      </Tab>
+      <Tab title="MongoDB Atlas">
+        Atlas clusters run as replica sets by default. Create a free cluster at [cloud.mongodb.com](https://cloud.mongodb.com) and copy the connection string from the dashboard.
+      </Tab>
+    </Tabs>
+
+    After this step you should have a connection string such as `mongodb://localhost:27017/`.
+  </Step>
+
+  <Step title="Create the MongoDB database and collection">
+    Enable `changeStreamPreAndPostImages` so that the Change Stream can observe document deletions:
+
+    ```ts
+    // server.ts
+    import { MongoClient } from 'mongodb';
+
+    const mongoClient = new MongoClient(
+        'mongodb://localhost:27017/?directConnection=true'
+    );
+    const mongoDatabase = mongoClient.db('my-database');
+
+    await mongoDatabase.createCollection('my-collection', {
+        changeStreamPreAndPostImages: { enabled: true }
+    });
+    ```
+
+    <Note>
+      `changeStreamPreAndPostImages` is only required if documents in the collection can be deleted. Insert/update-only collections can skip this option.
+    </Note>
+  </Step>
+
+  <Step title="Create an RxDB database and collection on the server">
+    Create a server-side RxDB database. In production, use a persistent storage. For simple server processes the memory storage is sufficient.
+
+    ```ts
+    // server.ts
+    import { createRxDatabase } from 'rxdb';
+    import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+
+    const db = await createRxDatabase({
+        name: 'serverdb',
+        storage: getRxStorageMemory()
+    });
+
+    await db.addCollections({
+        humans: {
+            schema: {
+                version: 0,
+                primaryKey: 'passportId',
+                type: 'object',
+                properties: {
+                    passportId: { type: 'string', maxLength: 100 },
+                    firstName:  { type: 'string' },
+                    lastName:   { type: 'string' }
+                },
+                required: ['passportId', 'firstName', 'lastName']
+            }
+        }
+    });
+    ```
+  </Step>
+
+  <Step title="Replicate the RxDB collection with MongoDB">
+    Start a two-way replication between the server-side RxDB collection and MongoDB:
+
+    ```ts
+    // server.ts
+    import { replicateMongoDB } from 'rxdb/plugins/replication-mongodb';
+
+    const replicationState = replicateMongoDB({
+        mongodb: {
+            collectionName: 'my-collection',
+            connection: 'mongodb://localhost:27017',
+            databaseName: 'my-database'
+        },
+        collection: db.humans,
+        replicationIdentifier: 'humans-mongodb-sync',
+        pull: { batchSize: 50 },
+        push: { batchSize: 50 },
+        live: true
+    });
+    ```
+
+    `replicateMongoDB()` returns an `RxMongoDBReplicationState` that inherits all [RxReplicationState](/replication#rxreplicationstate-api) methods — `cancel()`, `pause()`, `error$`, `awaitInitialReplication()`, and so on.
+  </Step>
+
+  <Step title="Start RxServer">
+    Expose a replication endpoint that clients can connect to:
+
+    ```ts
+    // server.ts
+    import { createRxServer } from 'rxdb-server/plugins/server';
+    import { RxServerAdapterExpress } from 'rxdb-server/plugins/adapter-express';
+
+    const server = await createRxServer({
+        database: db,
+        adapter: RxServerAdapterExpress,
+        port: 8080,
+        cors: '*'
+    });
+
+    const endpoint = server.addReplicationEndpoint({
+        name: 'humans',
+        collection: db.humans
+    });
+
+    console.log(
+        'Replication endpoint:',
+        `http://localhost:8080/${endpoint.urlPath}`
+    );
+
+    await server.start();
+    ```
+  </Step>
+
+  <Step title="Connect the client">
+    On the client device, create the same RxDB database and collection, then point it at the RxServer endpoint:
+
+    ```ts
+    // client.ts
+    import { createRxDatabase } from 'rxdb';
+    import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+    import { replicateServer } from 'rxdb-server/plugins/replication-server';
+
+    const db = await createRxDatabase({
+        name: 'mydb-client',
+        storage: getRxStorageDexie()
+    });
+
+    await db.addCollections({
+        humans: {
+            schema: {
+                version: 0,
+                primaryKey: 'passportId',
+                type: 'object',
+                properties: {
+                    passportId: { type: 'string', maxLength: 100 },
+                    firstName:  { type: 'string' },
+                    lastName:   { type: 'string' }
+                },
+                required: ['passportId', 'firstName', 'lastName']
+            }
+        }
+    });
+
+    // Connect to the endpoint logged by the server
+    const replicationState = replicateServer({
+        replicationIdentifier: 'humans-rxserver',
+        collection: db.humans,
+        url: 'http://localhost:8080/humans/0',
+        live: true,
+        pull: { batchSize: 50 },
+        push: { batchSize: 50 }
+    });
+    ```
+  </Step>
+</Steps>
+
+## Data flow summary
+
+```
+Client device          RxServer (Node.js)          MongoDB
+    |                       |                          |
+    |-- replicateServer() -->|                          |
+    |                       |-- replicateMongoDB() ---> |
+    |                       | <-- Change Streams ------ |
+    | <-- live updates ----- |                          |
+```
+
+## Related pages
+
+- [Replication overview](/replication) — sync engine fundamentals
+- [HTTP replication](/replication-http) — build a custom backend
+- [Supabase replication](/replication-supabase) — alternative managed backend

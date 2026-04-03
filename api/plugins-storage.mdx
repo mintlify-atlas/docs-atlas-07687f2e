@@ -1,0 +1,405 @@
+---
+title: 'Storage plugins'
+description: 'API reference for RxDB storage plugins. Choose where your data lives.'
+keywords: ['rxdb', 'storage', 'dexie', 'memory', 'sqlite', 'mongodb', 'localstorage', 'encryption', 'key-compression']
+---
+
+Storage plugins determine where RxDB persists data. Pass the return value of any storage factory to the `storage` option of `createRxDatabase()`.
+
+---
+
+## getRxStorageDexie()
+
+IndexedDB-backed storage for browsers, using [Dexie.js](https://dexie.org). This is the recommended storage for most web applications.
+
+**Import**
+
+```typescript
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+```
+
+**Signature**
+
+```typescript
+function getRxStorageDexie(
+  settings?: DexieSettings
+): RxStorageDexie
+```
+
+<ParamField path="body.settings" type="object">
+  Optional Dexie configuration. Extends `DexieOptions` from the `dexie` package.
+
+  <Expandable title="DexieSettings properties">
+    <ParamField path="body.settings.onCreate" type="(db: Dexie, dbName: string) => void | Promise<void>">
+      Called after the Dexie database is created. Use for custom setup such as adding hooks.
+    </ParamField>
+    <ParamField path="body.settings.autoOpen" type="boolean">
+      Whether to open the database automatically. Passed through to Dexie.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageDexie(),
+});
+```
+
+<Warning>
+  Dexie storage requires that all indexed fields are listed in the schema's `required` array. Non-required indexed fields will throw an error.
+</Warning>
+
+---
+
+## getRxStorageMemory()
+
+In-memory storage. Data is lost when the JavaScript process ends. Useful for tests and ephemeral sessions.
+
+**Import**
+
+```typescript
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+```
+
+**Signature**
+
+```typescript
+function getRxStorageMemory(
+  settings?: RxStorageMemorySettings
+): RxStorageMemory
+```
+
+<ParamField path="body.settings" type="object">
+  Optional settings object. Currently accepts an empty object; reserved for future configuration.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+
+const db = await createRxDatabase({
+  name: 'testdb',
+  storage: getRxStorageMemory(),
+});
+```
+
+<Note>
+  Collection state is kept in a module-level `Map`, so the data persists across storage instance open/close cycles within the same process. This makes it easier to test multi-instance behaviors.
+</Note>
+
+---
+
+## getRxStorageLocalstorage()
+
+`localStorage`-backed storage for browsers. Suitable for small datasets where IndexedDB is unavailable.
+
+**Import**
+
+```typescript
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+```
+
+**Signature**
+
+```typescript
+function getRxStorageLocalstorage(
+  settings?: Partial<LocalstorageStorageSettings>
+): RxStorageLocalstorage
+```
+
+<ParamField path="body.settings" type="object">
+  Optional partial settings for the localstorage adapter.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageLocalstorage(),
+});
+```
+
+---
+
+## getRxStorageSQLiteTrial()
+
+SQLite-backed storage using a trial version. Intended for evaluation only.
+
+**Import**
+
+```typescript
+import { getRxStorageSQLiteTrial } from 'rxdb/plugins/storage-sqlite';
+```
+
+**Signature**
+
+```typescript
+function getRxStorageSQLiteTrial(
+  settings: SQLiteStorageSettings
+): RxStorageSQLiteTrial
+```
+
+<ParamField path="body.settings" type="SQLiteStorageSettings" required>
+  Configuration for the SQLite adapter. The required shape depends on the platform (Node.js, Capacitor, etc.).
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageSQLiteTrial } from 'rxdb/plugins/storage-sqlite';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageSQLiteTrial({
+    // platform-specific SQLite binding
+  }),
+});
+```
+
+<Warning>
+  The trial version logs a console warning on first use, does not use indexes, and is limited to 300 documents per collection. Use the [premium SQLite storage](https://rxdb.info/rx-storage-sqlite.html) for production.
+</Warning>
+
+---
+
+## getRxStorageMongoDB()
+
+MongoDB-backed storage for Node.js server environments.
+
+**Import**
+
+```typescript
+import { getRxStorageMongoDB } from 'rxdb/plugins/storage-mongodb';
+```
+
+**Signature**
+
+```typescript
+function getRxStorageMongoDB(
+  settings: MongoDBStorageSettings
+): RxStorageMongoDB
+```
+
+<ParamField path="body.settings" type="MongoDBStorageSettings" required>
+  MongoDB connection settings including the connection string.
+
+  <Expandable title="MongoDBStorageSettings properties">
+    <ParamField path="body.settings.connection" type="string" required>
+      MongoDB connection URI, e.g. `'mongodb://localhost:27017'`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageMongoDB } from 'rxdb/plugins/storage-mongodb';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageMongoDB({
+    connection: 'mongodb://localhost:27017',
+  }),
+});
+```
+
+---
+
+## getRxStorageDenoKV()
+
+Deno KV-backed storage for Deno runtime environments. Available from `rxdb/plugins/storage-denokv`.
+
+**Import**
+
+```typescript
+import { getRxStorageDenoKV } from 'rxdb/plugins/storage-denokv';
+```
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDenoKV } from 'rxdb/plugins/storage-denokv';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageDenoKV(),
+});
+```
+
+---
+
+## getRxStorageFoundationDB()
+
+FoundationDB-backed storage for high-performance server-side use cases.
+
+**Import**
+
+```typescript
+import { getRxStorageFoundationDB } from 'rxdb/plugins/storage-foundationdb';
+```
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageFoundationDB } from 'rxdb/plugins/storage-foundationdb';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageFoundationDB({
+    clusterFile: '/etc/foundationdb/fdb.cluster',
+    apiVersion: 620,
+  }),
+});
+```
+
+---
+
+## getRxStorageRemote()
+
+Remote storage that delegates all storage operations over a communication channel (such as a message port or WebSocket) to a separate process.
+
+**Import**
+
+```typescript
+import { getRxStorageRemote } from 'rxdb/plugins/storage-remote';
+```
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageRemote } from 'rxdb/plugins/storage-remote';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageRemote({
+    identifier: 'my-remote-storage',
+    mode: 'MessageChannel',
+    messageChannelCreator: () => Promise.resolve(/* MessageChannel */),
+  }),
+});
+```
+
+---
+
+## wrappedKeyEncryptionCryptoJsStorage()
+
+Wraps any storage to add AES field-level encryption using `crypto-js`. Fields marked `encrypted: true` in the schema are encrypted before writing and decrypted on read.
+
+**Import**
+
+```typescript
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+```
+
+**Signature**
+
+```typescript
+function wrappedKeyEncryptionCryptoJsStorage<Internals, InstanceCreationOptions>(
+  args: {
+    storage: RxStorage<Internals, InstanceCreationOptions>;
+  }
+): RxStorage<Internals, InstanceCreationOptions>
+```
+
+<ParamField path="body.args.storage" type="RxStorage" required>
+  The underlying storage instance to wrap. Can be any RxDB storage.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedKeyEncryptionCryptoJsStorage({
+    storage: getRxStorageDexie(),
+  }),
+  password: 'mySecretPassword123',
+});
+```
+
+<Note>
+  The password must be at least 8 characters long. Schema fields to encrypt must be listed in the `encrypted` array of the collection schema.
+</Note>
+
+---
+
+## wrappedKeyCompressionStorage()
+
+Wraps any storage to compress document field names using `jsonschema-key-compression`. Reduces storage size for documents with long field names.
+
+**Import**
+
+```typescript
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+```
+
+**Signature**
+
+```typescript
+function wrappedKeyCompressionStorage<Internals, InstanceCreationOptions>(
+  args: {
+    storage: RxStorage<Internals, InstanceCreationOptions>;
+  }
+): RxStorage<Internals, InstanceCreationOptions>
+```
+
+<ParamField path="body.args.storage" type="RxStorage" required>
+  The underlying storage instance to wrap.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedKeyCompressionStorage({
+    storage: getRxStorageDexie(),
+  }),
+});
+
+// In your schema, enable compression:
+await db.addCollections({
+  todos: {
+    schema: {
+      version: 0,
+      keyCompression: true,  // enable key compression
+      primaryKey: 'id',
+      type: 'object',
+      properties: {
+        id: { type: 'string', maxLength: 100 },
+        title: { type: 'string' },
+      },
+      required: ['id', 'title'],
+    },
+  },
+});
+```
+
+<Note>
+  Key compression only applies to collections where the schema has `keyCompression: true`. Primary key, `_rev`, `_deleted`, `_meta`, and `_attachments` fields are never compressed.
+</Note>

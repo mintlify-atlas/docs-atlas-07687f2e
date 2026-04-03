@@ -1,0 +1,294 @@
+---
+title: "HTTP replication"
+description: "Replicate RxDB collections with any HTTP server using pull, push, and Server-Sent Events. Works with Express, Go, Java, or any other backend."
+---
+
+RxDB does not have a dedicated HTTP replication plugin because the [replication primitives](/replication) are flexible enough to build a complete HTTP replication on top of them. HTTP is a natural fit for the pull/push model, and Server-Sent Events (SSE) provide a simple transport for the real-time `pullStream$`.
+
+This guide shows a full example with a Node.js Express server backed by MongoDB. You can adapt the server side to any language or database technology.
+
+## Setup
+
+<Steps>
+  <Step title="Start the replication on the client">
+    Import `replicateRxCollection` and configure the pull and push handlers. The `replicationIdentifier` should include the server URL so that RxDB can resume from the correct checkpoint after a restart.
+
+    ```ts
+    // client.ts
+    import { replicateRxCollection } from 'rxdb/plugins/replication';
+
+    const replicationState = await replicateRxCollection({
+        collection: myRxCollection,
+        replicationIdentifier: 'my-http-replication',
+        push: { /* configured below */ },
+        pull: { /* configured below */ }
+    });
+    ```
+  </Step>
+
+  <Step title="Start an Express server with MongoDB">
+    Set up a MongoDB connection and an Express app that serves the replication endpoints.
+
+    ```ts
+    // server.ts
+    import { MongoClient } from 'mongodb';
+    import express from 'express';
+
+    const mongoClient = new MongoClient('mongodb://localhost:27017/');
+    const mongoConnection = await mongoClient.connect();
+    const mongoDatabase = mongoConnection.db('myDatabase');
+    const mongoCollection = mongoDatabase.collection('myDocs');
+
+    const app = express();
+    app.use(express.json());
+
+    // add routes below
+
+    app.listen(80, () => {
+        console.log('Server listening on port 80');
+    });
+    ```
+  </Step>
+
+  <Step title="Implement the pull endpoint">
+    The pull endpoint returns all documents written after the given checkpoint. The checkpoint format is `{id, updatedAt}` — both fields are needed to break ties when two documents share the same `updatedAt` value.
+
+    ```ts
+    // server.ts
+    import { lastOfArray } from 'rxdb/plugins/core';
+
+    app.get('/pull', async (req, res) => {
+        const id = req.query.id as string ?? '';
+        const updatedAt = parseFloat(req.query.updatedAt as string ?? '0');
+        const batchSize = parseInt(req.query.batchSize as string, 10);
+
+        const documents = await mongoCollection.find({
+            $or: [
+                { updatedAt: { $gt: updatedAt } },
+                {
+                    updatedAt: { $eq: updatedAt },
+                    id: { $gt: id }
+                }
+            ]
+        })
+        .sort({ updatedAt: 1, id: 1 })
+        .limit(batchSize)
+        .toArray();
+
+        const newCheckpoint = documents.length === 0
+            ? { id, updatedAt }
+            : {
+                id: lastOfArray(documents).id,
+                updatedAt: lastOfArray(documents).updatedAt
+            };
+
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ documents, checkpoint: newCheckpoint }));
+    });
+    ```
+  </Step>
+
+  <Step title="Implement the pull handler on the client">
+    The client handler fetches the pull endpoint and returns the documents and checkpoint to RxDB.
+
+    ```ts
+    // client.ts
+    const replicationState = await replicateRxCollection({
+        /* ... */
+        pull: {
+            async handler(checkpointOrNull, batchSize) {
+                const updatedAt = checkpointOrNull ? checkpointOrNull.updatedAt : 0;
+                const id = checkpointOrNull ? checkpointOrNull.id : '';
+                const url =
+                    `https://localhost/pull` +
+                    `?updatedAt=${updatedAt}` +
+                    `&id=${id}` +
+                    `&batchSize=${batchSize}`;
+                const response = await fetch(url);
+                const data = await response.json();
+                return {
+                    documents: data.documents,
+                    checkpoint: data.checkpoint
+                };
+            }
+        }
+    });
+    ```
+  </Step>
+
+  <Step title="Implement the push endpoint">
+    The push endpoint receives an array of change rows. Each row contains `assumedMasterState` (what the client thinks the server has) and `newDocumentState` (what the client wants to write). The server compares the assumed state with the actual stored state to detect conflicts.
+
+    ```ts
+    // server.ts
+    import { Subject } from 'rxjs';
+
+    let lastEventId = 0;
+    const pullStream$ = new Subject<any>();
+
+    app.post('/push', async (req, res) => {
+        const changeRows = req.body;
+        const conflicts: any[] = [];
+        const event: any = { id: lastEventId++, documents: [], checkpoint: null };
+
+        for (const changeRow of changeRows) {
+            const realMasterState = await mongoCollection.findOne(
+                { id: changeRow.newDocumentState.id }
+            );
+
+            const hasConflict =
+                realMasterState && !changeRow.assumedMasterState ||
+                (
+                    realMasterState &&
+                    changeRow.assumedMasterState &&
+                    realMasterState.updatedAt !== changeRow.assumedMasterState.updatedAt
+                );
+
+            if (hasConflict) {
+                conflicts.push(realMasterState);
+            } else {
+                await mongoCollection.replaceOne(
+                    { id: changeRow.newDocumentState.id },
+                    changeRow.newDocumentState,
+                    { upsert: true }
+                );
+                event.documents.push(changeRow.newDocumentState);
+                event.checkpoint = {
+                    id: changeRow.newDocumentState.id,
+                    updatedAt: changeRow.newDocumentState.updatedAt
+                };
+            }
+        }
+
+        if (event.documents.length > 0) {
+            pullStream$.next(event);
+        }
+
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify(conflicts));
+    });
+    ```
+
+    <Note>
+      This example omits MongoDB transactions for brevity. In production, wrap the entire push handler in a transaction and use bulk operations to avoid race conditions between concurrent push requests.
+    </Note>
+  </Step>
+
+  <Step title="Implement the push handler on the client">
+    Send the change rows to the server and return the conflicts array.
+
+    ```ts
+    // client.ts
+    const replicationState = await replicateRxCollection({
+        /* ... */
+        push: {
+            async handler(changeRows) {
+                const rawResponse = await fetch('https://localhost/push', {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(changeRows)
+                });
+                return rawResponse.json(); // array of conflict master states
+            }
+        }
+    });
+    ```
+  </Step>
+
+  <Step title="Implement the pullStream endpoint">
+    While the pull handler handles catch-up via checkpoint iteration, the pull stream delivers real-time changes to clients that are already in sync. Here the server uses Server-Sent Events (SSE):
+
+    ```ts
+    // server.ts
+    app.get('/pullStream', (req, res) => {
+        res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Connection': 'keep-alive',
+            'Cache-Control': 'no-cache'
+        });
+
+        const subscription = pullStream$.subscribe(event => {
+            res.write('data: ' + JSON.stringify(event) + '\n\n');
+        });
+
+        req.on('close', () => subscription.unsubscribe());
+    });
+    ```
+
+    <Note>
+      How `pullStream$` is populated is specific to your infrastructure. A common approach is to tail the MongoDB change stream and emit each batch of writes through `pullStream$`.
+    </Note>
+  </Step>
+
+  <Step title="Implement the pullStream handler on the client">
+    Connect to the SSE endpoint and forward events into the `pull.stream$` observable that RxDB observes.
+
+    ```ts
+    // client.ts
+    import { Subject } from 'rxjs';
+
+    const myPullStream$ = new Subject<any>();
+
+    const eventSource = new EventSource(
+        'http://localhost/pullStream',
+        { withCredentials: true }
+    );
+
+    eventSource.onmessage = event => {
+        const eventData = JSON.parse(event.data);
+        myPullStream$.next({
+            documents: eventData.documents,
+            checkpoint: eventData.checkpoint
+        });
+    };
+
+    // If the connection drops, trigger checkpoint iteration to catch up
+    eventSource.onerror = () => myPullStream$.next('RESYNC');
+
+    const replicationState = await replicateRxCollection({
+        /* ... */
+        pull: {
+            /* ... */
+            stream$: myPullStream$.asObservable()
+        }
+    });
+    ```
+  </Step>
+</Steps>
+
+## RESYNC flag
+
+When the EventSource reconnects after a drop, it may have missed changes. Emitting `'RESYNC'` on the stream tells RxDB to switch to checkpoint iteration until it is fully caught up, then return to event observation:
+
+```ts
+eventSource.onerror = () => myPullStream$.next('RESYNC');
+```
+
+If your backend cannot emit document batches on the stream at all, map every event to `RESYNC`. Replication still works, with a small performance overhead:
+
+```ts
+const myPullStream$ = new Subject<any>();
+const eventSource = new EventSource('http://localhost/pullStream', {
+    withCredentials: true
+});
+eventSource.onmessage = () => myPullStream$.next('RESYNC');
+
+const replicationState = await replicateRxCollection({
+    pull: { stream$: myPullStream$.asObservable() }
+});
+```
+
+## What this guide does not cover
+
+- **Authentication** — add an `Authorization` header to `fetch()` calls or use cookies.
+- **Skipping self-originated events** — the `pullStream$` can omit events that were caused by the same client to avoid redundant pulls.
+- **Version upgrades** — add a version segment to your endpoint URLs (e.g., `/v2/pull`). Return a `426 Upgrade Required` status from old endpoints so clients detect the need to update.
+
+## Related pages
+
+- [Replication overview](/replication) — how the sync engine works
+- [GraphQL replication](/replication-graphql) — use GraphQL as the transport layer
+- [Transactions, conflicts and revisions](/replication#conflict-handling) — conflict resolution model

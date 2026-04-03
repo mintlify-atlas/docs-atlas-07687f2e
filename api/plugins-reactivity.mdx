@@ -1,0 +1,469 @@
+---
+title: 'Reactivity plugins'
+description: 'API reference for RxDB reactivity plugins. Use RxDB with React, Vue, Angular, and Preact Signals.'
+keywords: ['rxdb', 'react', 'vue', 'angular', 'preact', 'signals', 'hooks', 'reactivity', 'useRxQuery', 'useRxCollection']
+---
+
+Reactivity plugins connect RxDB's RxJS observables to framework-native reactive primitives. Each plugin exposes a `reactivity` factory that you pass to `createRxDatabase()`. Once set, every document and query property suffixed with `$$` returns the framework's native reactive type instead of an RxJS observable.
+
+---
+
+## React
+
+The React plugin provides hooks for querying RxDB collections inside React components. It does not require the `reactivity` option on `createRxDatabase()`.
+
+**Install**
+
+```bash
+npm install rxdb react react-dom
+```
+
+**Import**
+
+```typescript
+import {
+  RxDatabaseProvider,
+  useRxDatabase,
+  useRxCollection,
+  useRxQuery,
+  useLiveRxQuery,
+} from 'rxdb/plugins/react';
+```
+
+### RxDatabaseProvider
+
+A context provider that makes an `RxDatabase` instance available to all child components through `useRxDatabase()` and `useRxCollection()`.
+
+```typescript
+function RxDatabaseProvider({ children, db }: {
+  children: React.ReactNode;
+  db: RxDatabase;
+}): JSX.Element
+```
+
+**Example**
+
+```tsx
+import { RxDatabaseProvider } from 'rxdb/plugins/react';
+
+function App() {
+  const [db, setDb] = useState(null);
+
+  useEffect(() => {
+    createRxDatabase({ name: 'mydb', storage: getRxStorageDexie() })
+      .then(setDb);
+  }, []);
+
+  if (!db) return null;
+
+  return (
+    <RxDatabaseProvider db={db}>
+      <TodoList />
+    </RxDatabaseProvider>
+  );
+}
+```
+
+---
+
+### useRxCollection()
+
+Returns the named `RxCollection` from the database provided by the nearest `RxDatabaseProvider`. Returns `null` until the collection is available.
+
+**Signature**
+
+```typescript
+function useRxCollection<RxDocumentType = any>(
+  name: string
+): RxCollection<RxDocumentType> | null
+```
+
+<ParamField path="body.name" type="string" required>
+  The name of the collection to retrieve.
+</ParamField>
+
+**Example**
+
+```tsx
+import { useRxCollection } from 'rxdb/plugins/react';
+
+function TodoList() {
+  const collection = useRxCollection<Todo>('todos');
+
+  if (!collection) return <p>Loading...</p>;
+
+  return <div>{/* render todos */}</div>;
+}
+```
+
+---
+
+### useRxQuery()
+
+Runs a one-shot Mango query against a collection and returns the result set. Does not subscribe to live updates. Re-runs when `collection` or `query` changes.
+
+**Signature**
+
+```typescript
+function useRxQuery<RxDocumentType = any, OrmMethods = {}>(
+  options: UseRxQueryOptions<RxDocumentType>
+): UseRxQueryResult<RxDocumentType, OrmMethods>
+```
+
+<ParamField path="body.options.collection" type="string | RxCollection" required>
+  The collection name (resolved via `useRxCollection`) or a direct `RxCollection` instance.
+</ParamField>
+
+<ParamField path="body.options.query" type="MangoQuery" required>
+  A Mango query object that describes which documents to return.
+
+  ```typescript
+  {
+    selector: { done: { $eq: false } },
+    sort: [{ createdAt: 'asc' }],
+    limit: 50,
+  }
+  ```
+</ParamField>
+
+**Returns** `UseRxQueryResult`:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `results` | `RxDocument[]` | The matching documents. Empty array until the query completes. |
+| `loading` | `boolean` | `true` while the initial query is executing. |
+| `error` | `string \| null` | Error message if the query failed. |
+
+**Example**
+
+```tsx
+import { useRxQuery } from 'rxdb/plugins/react';
+
+function ActiveTodos() {
+  const { results, loading, error } = useRxQuery<Todo>({
+    collection: 'todos',
+    query: {
+      selector: { done: { $eq: false } },
+      sort: [{ createdAt: 'asc' }],
+    },
+  });
+
+  if (loading) return <p>Loading...</p>;
+  if (error) return <p>Error: {error}</p>;
+
+  return (
+    <ul>
+      {results.map(doc => (
+        <li key={doc.id}>{doc.title}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+---
+
+### useLiveRxQuery()
+
+Identical to `useRxQuery()` but subscribes to real-time updates. The component re-renders whenever a matching document is inserted, updated, or deleted.
+
+**Signature**
+
+```typescript
+function useLiveRxQuery<RxDocumentType = any, OrmMethods = {}>(
+  options: UseRxQueryOptions<RxDocumentType>
+): UseRxQueryResult<RxDocumentType, OrmMethods>
+```
+
+<ParamField path="body.options.collection" type="string | RxCollection" required>
+  The collection name or instance.
+</ParamField>
+
+<ParamField path="body.options.query" type="MangoQuery" required>
+  The query to subscribe to.
+</ParamField>
+
+**Example**
+
+```tsx
+import { useLiveRxQuery } from 'rxdb/plugins/react';
+
+function LiveTodoList() {
+  const { results, loading } = useLiveRxQuery<Todo>({
+    collection: 'todos',
+    query: { selector: {}, sort: [{ createdAt: 'desc' }] },
+  });
+
+  if (loading) return <p>Loading...</p>;
+
+  return (
+    <ul>
+      {results.map(doc => (
+        <li key={doc.id}>
+          {doc.title} {doc.done ? '(done)' : ''}
+        </li>
+      ))}
+    </ul>
+  );
+}
+```
+
+---
+
+## Vue
+
+The Vue reactivity plugin converts RxDB observables into Vue `shallowRef` instances. Access reactive document properties with the `$$` suffix in your templates.
+
+**Install**
+
+```bash
+npm install rxdb vue
+```
+
+**Import**
+
+```typescript
+import { VueRxReactivityFactory } from 'rxdb/plugins/reactivity-vue';
+```
+
+### VueRxReactivityFactory
+
+An object implementing `RxReactivityFactory` that wraps RxJS observables in Vue `shallowRef`. Pass it as the `reactivity` option when creating the database.
+
+```typescript
+const VueRxReactivityFactory: RxReactivityFactory<VueRefReactivityLambda>
+```
+
+**Example**
+
+```typescript
+// db.ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { VueRxReactivityFactory } from 'rxdb/plugins/reactivity-vue';
+
+export const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageDexie(),
+  reactivity: VueRxReactivityFactory,
+});
+```
+
+```vue
+<!-- TodoItem.vue -->
+<script setup lang="ts">
+import { db } from './db';
+
+const doc = await db.todos.findOne('my-todo-id').exec();
+// doc.title$$ is a Ref<string> — use directly in the template
+</script>
+
+<template>
+  <div>
+    <!-- Automatically re-renders when title changes -->
+    <span>{{ doc.title$$ }}</span>
+  </div>
+</template>
+```
+
+### VueRefReactivityLambda
+
+A TypeScript type-level helper that types the `$$` properties as `Ref<T>`. Pass it as the fourth generic argument to `createRxDatabase` for accurate type inference.
+
+```typescript
+import type { VueRefReactivityLambda } from 'rxdb/plugins/reactivity-vue';
+
+const db = await createRxDatabase<MyCollections, any, any, VueRefReactivityLambda>({
+  reactivity: VueRxReactivityFactory,
+  // ...
+});
+
+const doc = await db.todos.findOne('1').exec();
+const titleRef = doc.title$$; // typed as Ref<string>
+```
+
+---
+
+## Angular
+
+The Angular reactivity plugin wraps RxDB observables as Angular `Signal` instances using `toSignal()` from `@angular/core/rxjs-interop`.
+
+**Install**
+
+```bash
+npm install rxdb @angular/core
+```
+
+**Import**
+
+```typescript
+import { createReactivityFactory } from 'rxdb/plugins/reactivity-angular';
+```
+
+### createReactivityFactory()
+
+Returns an `RxReactivityFactory` configured with the current Angular `Injector`. Must be called within an injection context (for example inside a service or `inject()` call) so that `toSignal()` can access the Angular DI tree.
+
+**Signature**
+
+```typescript
+function createReactivityFactory(
+  injector: Injector
+): RxReactivityFactory<AngularSignalReactivityLambda>
+```
+
+<ParamField path="body.injector" type="Injector" required>
+  The Angular `Injector` instance. Obtain it with `inject(Injector)` inside a component or service.
+</ParamField>
+
+**Example**
+
+```typescript
+// db.service.ts
+import { Injectable, inject, Injector } from '@angular/core';
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { createReactivityFactory } from 'rxdb/plugins/reactivity-angular';
+
+@Injectable({ providedIn: 'root' })
+export class DatabaseService {
+  private injector = inject(Injector);
+  db: any;
+
+  async initialize() {
+    this.db = await createRxDatabase({
+      name: 'mydb',
+      storage: getRxStorageDexie(),
+      reactivity: createReactivityFactory(this.injector),
+    });
+
+    await this.db.addCollections({
+      todos: { schema: todosSchema },
+    });
+  }
+}
+```
+
+```typescript
+// todo-list.component.ts
+import { Component, signal } from '@angular/core';
+import { DatabaseService } from './db.service';
+
+@Component({
+  selector: 'app-todo-list',
+  template: `
+    @for (doc of docs(); track doc.id) {
+      <div>{{ doc.title }}</div>
+    }
+  `,
+})
+export class TodoListComponent {
+  docs = signal<any[]>([]);
+
+  constructor(private dbService: DatabaseService) {
+    // doc.title$$ returns a Signal<string> thanks to the reactivity factory
+    this.dbService.db.todos.find().$.subscribe((results: any[]) => {
+      this.docs.set(results);
+    });
+  }
+}
+```
+
+### AngularSignalReactivityLambda
+
+A TypeScript type-level helper that types the `$$` properties as `Signal<T>`.
+
+```typescript
+import type { AngularSignalReactivityLambda } from 'rxdb/plugins/reactivity-angular';
+
+const db = await createRxDatabase<MyCollections, any, any, AngularSignalReactivityLambda>({
+  reactivity: createReactivityFactory(injector),
+  // ...
+});
+
+const doc = await db.todos.findOne('1').exec();
+const titleSignal = doc.title$$; // typed as Signal<string>
+```
+
+---
+
+## Preact Signals
+
+The Preact Signals reactivity plugin wraps RxDB observables as `@preact/signals-core` `Signal` instances. Works in any framework that supports Preact Signals, including Preact and React with the signals adapter.
+
+**Install**
+
+```bash
+npm install rxdb @preact/signals-core
+```
+
+**Import**
+
+```typescript
+import { PreactSignalsRxReactivityFactory } from 'rxdb/plugins/reactivity-preact-signals';
+```
+
+### PreactSignalsRxReactivityFactory
+
+An object implementing `RxReactivityFactory` that wraps RxJS observables in Preact `Signal` instances. Uses a `FinalizationRegistry` to automatically unsubscribe from the underlying observable when the signal is garbage collected.
+
+```typescript
+const PreactSignalsRxReactivityFactory: RxReactivityFactory<PreactSignalReactivityLambda>
+```
+
+**Example**
+
+```typescript
+// db.ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { PreactSignalsRxReactivityFactory } from 'rxdb/plugins/reactivity-preact-signals';
+
+export const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageDexie(),
+  reactivity: PreactSignalsRxReactivityFactory,
+});
+```
+
+```tsx
+// TodoItem.tsx (Preact)
+import { h } from 'preact';
+import { db } from './db';
+
+export async function TodoItem({ id }: { id: string }) {
+  const doc = await db.todos.findOne(id).exec();
+
+  // doc.title$$ is a Signal<string> — the component re-renders on change
+  return <div>{doc.title$$}</div>;
+}
+```
+
+### PreactSignalReactivityLambda
+
+A TypeScript type-level helper that types the `$$` properties as `Signal<T>`.
+
+```typescript
+import type { PreactSignalReactivityLambda } from 'rxdb/plugins/reactivity-preact-signals';
+
+const db = await createRxDatabase<MyCollections, any, any, PreactSignalReactivityLambda>({
+  reactivity: PreactSignalsRxReactivityFactory,
+  // ...
+});
+
+const doc = await db.todos.findOne('1').exec();
+const titleSignal = doc.title$$; // typed as Signal<string>
+```
+
+---
+
+## The `$$` property convention
+
+When a `reactivity` factory is configured, RxDB exposes reactive versions of observable properties on documents and query results using the `$$` suffix:
+
+| Property | Observable | Reactive (with factory) |
+|----------|-----------|------------------------|
+| `doc.title$` | `Observable<string>` | `doc.title$$` returns `Ref<string>` / `Signal<string>` |
+| `query.$` | `Observable<RxDocument[]>` | `query.$$` returns `Ref<RxDocument[]>` / `Signal<RxDocument[]>` |
+
+Without a reactivity factory, `$$` properties are not available and you must subscribe to `$` observables manually.

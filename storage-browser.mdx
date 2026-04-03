@@ -1,0 +1,314 @@
+---
+title: "Browser storage"
+description: "Store RxDB data in the browser using LocalStorage, Dexie.js (IndexedDB), or OPFS depending on your dataset size and performance requirements."
+keywords: ["browser storage", "indexeddb", "localstorage", "opfs", "dexie", "rxdb browser"]
+---
+
+RxDB supports four storage options for browser environments. Each one uses a different browser API with different performance characteristics and setup complexity.
+
+| Storage | API | Free | Best for |
+|---|---|---|---|
+| LocalStorage | `localStorage` | Yes | Small datasets, prototypes |
+| Dexie.js | IndexedDB (via Dexie) | Yes | Medium datasets, default free choice |
+| IndexedDB | IndexedDB (native) | Premium | Most browser apps in production |
+| OPFS | Origin Private File System | Premium | Large datasets, highest performance |
+
+<Tip>
+  If you are new to RxDB, start with LocalStorage. It has the simplest setup and no external dependencies. Switch to IndexedDB or OPFS when you need better performance.
+</Tip>
+
+## LocalStorage
+
+The LocalStorage storage persists data using the browser's built-in `localStorage` API. It requires no additional packages and has the smallest bundle size of all browser storages.
+
+**When to use it:** Prototypes, demos, apps with small datasets (under a few hundred documents), or any situation where minimal setup matters more than throughput.
+
+**Limitations:**
+- Browsers limit `localStorage` to approximately 5 MB per origin.
+- `localStorage` operations are synchronous and block the main thread. This is acceptable for small amounts of data but becomes a bottleneck for large writes.
+
+### Installation
+
+```bash
+npm install rxdb
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb/plugins/core';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageLocalstorage()
+});
+
+await db.addCollections({
+    tasks: {
+        schema: {
+            title: 'tasks schema',
+            version: 0,
+            primaryKey: 'id',
+            type: 'object',
+            properties: {
+                id: { type: 'string', maxLength: 100 },
+                title: { type: 'string' },
+                done: { type: 'boolean' }
+            },
+            required: ['id', 'title', 'done']
+        }
+    }
+});
+```
+
+### Testing in Node.js
+
+`localStorage` does not exist in Node.js. Use the mock that ships with RxDB for unit tests:
+
+```ts
+import { createRxDatabase } from 'rxdb/plugins/core';
+import {
+    getRxStorageLocalstorage,
+    getLocalStorageMock
+} from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+    name: 'testdb',
+    storage: getRxStorageLocalstorage({
+        localStorage: getLocalStorageMock()
+    })
+});
+```
+
+---
+
+## Dexie.js
+
+The Dexie.js storage wraps [Dexie.js](https://github.com/dexie/Dexie.js), a minimal Promise-based library on top of IndexedDB. It is the recommended free storage for browser apps that need more capacity than `localStorage` allows.
+
+**When to use it:** Side projects, prototypes, or production apps where you do not need the performance improvements of the premium IndexedDB storage.
+
+### Installation
+
+```bash
+npm install rxdb dexie
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb/plugins/core';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageDexie()
+});
+```
+
+### Testing in Node.js
+
+Node.js has no IndexedDB API. Polyfill it with `fake-indexeddb`:
+
+```ts
+import { createRxDatabase } from 'rxdb/plugins/core';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+// npm install fake-indexeddb --save-dev
+const fakeIndexedDB = require('fake-indexeddb');
+const fakeIDBKeyRange = require('fake-indexeddb/lib/FDBKeyRange');
+
+const db = await createRxDatabase({
+    name: 'testdb',
+    storage: getRxStorageDexie({
+        indexedDB: fakeIndexedDB,
+        IDBKeyRange: fakeIDBKeyRange
+    })
+});
+```
+
+### Dexie.js addons
+
+You can pass Dexie.js addons — such as the official [Dexie Cloud](https://dexie.org/cloud/) sync addon — to the storage:
+
+```ts
+import dexieCloud from 'dexie-cloud-addon';
+
+const storage = getRxStorageDexie({
+    addons: [dexieCloud],
+    async onCreate(dexieDatabase, dexieDatabaseName) {
+        await dexieDatabase.cloud.configure({
+            databaseUrl: 'https://<yourdatabase>.dexie.cloud',
+            requireAuth: true
+        });
+    }
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage
+});
+```
+
+### Dexie.js vs premium IndexedDB
+
+The premium [IndexedDB storage](#indexeddb) is faster and has a smaller build size. Specific differences:
+
+- Reads and writes are faster due to custom index strings and a WAL-like write mode.
+- Build size is reduced by up to 36%.
+- Attachments are stored as binary instead of base64, reducing storage use by 33%.
+- Non-required indexes are supported (Dexie.js does not support them).
+- Supports the [Storage Buckets API](https://developer.chrome.com/docs/web-platform/storage-buckets).
+
+<Note>
+  If you already have premium access and want to suppress the non-premium console log, call `setPremiumFlag()` once before creating any database:
+
+  ```ts
+  import { setPremiumFlag } from 'rxdb-premium/plugins/shared';
+  setPremiumFlag();
+  ```
+</Note>
+
+---
+
+## IndexedDB
+
+The IndexedDB storage (premium) is built directly on the IndexedDB API without a wrapper library. It applies performance optimizations not available in Dexie.js, including custom index strings, batched cursors, and a Write-ahead Logging (WAL) mode for faster writes.
+
+**When to use it:** Most production browser apps. It has the best balance of write speed, query performance, and bundle size for datasets up to around 10,000 documents.
+
+### Installation
+
+```bash
+npm install rxdb rxdb-premium
+```
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageIndexedDB({
+        /**
+         * Batch size for cursor-based queries.
+         * Adjust when profiling query performance.
+         * [default=300]
+         */
+        batchSize: 300
+    })
+});
+```
+
+### Storage Buckets API
+
+The [Storage Buckets API](https://wicg.github.io/storage-buckets/) lets you group data into named buckets that can be managed and evicted independently. Pass a function to the `indexedDB` option to use a specific bucket:
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageIndexedDB({
+        indexedDB: async (params) => {
+            const bucket = await navigator.storageBuckets.open(
+                'myApp-' + params.databaseName
+            );
+            return bucket.indexedDB;
+        },
+        IDBKeyRange
+    })
+});
+```
+
+### Limitations
+
+- Requires [IndexedDB v2](https://caniuse.com/indexeddb2). Internet Explorer is not supported.
+- Part of the [RxDB Premium](https://rxdb.info/premium/) package.
+
+---
+
+## OPFS
+
+The OPFS storage (premium) is built on the [Origin Private File System](https://web.dev/opfs) browser API. It provides low-level byte access to files in a sandboxed origin-specific filesystem. For datasets larger than ~10,000 documents, reads can be 3–4x faster than IndexedDB.
+
+**When to use it:** Applications with large datasets that require maximum read/query performance in the browser.
+
+### How OPFS works
+
+OPFS exposes synchronous file access methods (`read()`, `write()`) that bypass the async overhead of IndexedDB. These synchronous methods are only available inside a WebWorker, which is why the RxDB OPFS storage always runs inside a worker.
+
+<Warning>
+  The synchronous OPFS methods (`createSyncAccessHandle`) are only available inside a WebWorker. They cannot be called from the main thread, an iframe, or a SharedWorker.
+</Warning>
+
+### Installation
+
+```bash
+npm install rxdb rxdb-premium
+```
+
+### Usage (in a WebWorker — recommended)
+
+Copy the pre-built worker file from the premium package to a location your web server can serve:
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageWorker } from 'rxdb-premium/plugins/storage-worker';
+
+const database = await createRxDatabase({
+    name: 'mydatabase',
+    storage: getRxStorageWorker({
+        /**
+         * Path to the pre-built worker file.
+         * Copy it from node_modules/rxdb-premium/dist/workers/
+         * to your public directory first.
+         */
+        workerInput: 'node_modules/rxdb-premium/dist/workers/opfs.worker.js'
+    })
+});
+```
+
+### Usage (main thread)
+
+For simpler setups where you do not want a WebWorker, use `getRxStorageOPFSMainThread()`. This uses the asynchronous OPFS APIs (`FileSystemFileHandle.createWritable()`) and has slightly lower peak performance than the worker variant.
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageOPFSMainThread } from 'rxdb-premium/plugins/storage-opfs';
+
+const database = await createRxDatabase({
+    name: 'mydatabase',
+    storage: getRxStorageOPFSMainThread()
+});
+```
+
+### Custom worker with additional plugins
+
+If you need to run encryption, compression, or replication inside the worker, build a custom worker file:
+
+```ts
+// worker.js
+import { getRxStorageOPFS } from 'rxdb-premium/plugins/storage-opfs';
+import { exposeWorkerRxStorage } from 'rxdb-premium/plugins/storage-worker';
+
+exposeWorkerRxStorage({
+    storage: getRxStorageOPFS()
+});
+```
+
+### Multi-tab considerations
+
+Each browser tab that opens a storage instance creates its own connection. To avoid redundant connections and improve performance across tabs, use the [SharedWorker storage](/storage-wrappers#sharedworker) so that all tabs share a single OPFS instance.
+
+### Browser support
+
+OPFS is supported by all modern browsers (Chrome, Firefox, Safari, Edge) since early 2023. Internet Explorer is not supported.
+
+<Note>
+  OPFS is only available in browsers. For Electron, use the [Node.js Filesystem storage](/storage-server#nodejs-filesystem). For React Native, use [SQLite](/storage-mobile#react-native) or [Expo Filesystem](/storage-mobile#expo-filesystem).
+</Note>

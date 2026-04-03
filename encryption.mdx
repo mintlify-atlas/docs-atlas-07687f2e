@@ -1,0 +1,177 @@
+---
+title: "Encryption"
+description: "Encrypt document fields at rest using RxDB's encryption plugins. Protect sensitive data across IndexedDB, SQLite, OPFS, and other storage backends."
+---
+
+RxDB encrypts document fields before writing them to storage and decrypts them transparently on retrieval. The encryption works on every supported platform: browsers, React Native, and Node.js.
+
+## How encryption works
+
+RxDB wraps any `RxStorage` with an encryption layer. When a document is written, the fields listed in the schema's `encrypted` array are encrypted before the data reaches the underlying storage. When a document is read, those fields are decrypted automatically. Your application code works with plain values regardless of whether encryption is active.
+
+<Warning>
+Encrypted fields cannot be used as query operators. You cannot filter or sort by an encrypted field directly. Queries run against the ciphertext, not the plaintext. To query encrypted data, replicate the collection into a non-encrypted in-memory storage using the [memory-mapped storage](/storage-wrappers).
+</Warning>
+
+## Available plugins
+
+RxDB ships with two encryption plugins:
+
+<CardGroup cols={2}>
+  <Card title="encryption-crypto-js" icon="lock">
+    Free plugin based on the AES algorithm from the `crypto-js` npm package. Works in all environments.
+  </Card>
+  <Card title="encryption-web-crypto" icon="shield">
+    Premium plugin based on the native Web Crypto API. About 10x faster than `crypto-js` and produces a smaller bundle because it uses browser APIs instead of bundling a library.
+  </Card>
+</CardGroup>
+
+## Setup with crypto-js
+
+<Steps>
+  <Step title="Install the plugin">
+    ```bash
+    npm install rxdb
+    ```
+
+    The `encryption-crypto-js` plugin ships with the main `rxdb` package.
+  </Step>
+
+  <Step title="Wrap your storage with encryption">
+    ```typescript
+    import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+    import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+    const encryptedStorage = wrappedKeyEncryptionCryptoJsStorage({
+        storage: getRxStorageLocalstorage()
+    });
+    ```
+  </Step>
+
+  <Step title="Create a database with a password">
+    ```typescript
+    import { createRxDatabase } from 'rxdb/plugins/core';
+
+    const db = await createRxDatabase({
+        name: 'mydatabase',
+        storage: encryptedStorage,
+        password: 'sudoLetMeIn'
+    });
+    ```
+
+    The `password` field is required when using the encryption wrapper. The format depends on which plugin you use.
+  </Step>
+
+  <Step title="Mark fields as encrypted in the schema">
+    Add an `encrypted` array to your schema listing every field that should be stored as ciphertext.
+
+    ```typescript
+    const schema = {
+        version: 0,
+        primaryKey: 'id',
+        type: 'object',
+        properties: {
+            id: {
+                type: 'string',
+                maxLength: 100
+            },
+            secret: {
+                type: 'string'
+            }
+        },
+        required: ['id'],
+        encrypted: ['secret']  // <-- list encrypted fields here
+    };
+
+    await db.addCollections({
+        myDocuments: { schema }
+    });
+    ```
+  </Step>
+</Steps>
+
+## Setup with Web Crypto API (premium)
+
+The `encryption-web-crypto` plugin uses the browser's native cryptography and supports multiple AES modes.
+
+```typescript
+import {
+    wrappedKeyEncryptionWebCryptoStorage
+} from 'rxdb-premium/plugins/encryption-web-crypto';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const encryptedStorage = wrappedKeyEncryptionWebCryptoStorage({
+    storage: getRxStorageIndexedDB()
+});
+
+const db = await createRxDatabase({
+    name: 'mydatabase',
+    storage: encryptedStorage,
+    password: {
+        // Algorithm can be one of: 'AES-CTR' | 'AES-CBC' | 'AES-GCM'
+        algorithm: 'AES-CTR',
+        password: 'myRandomPasswordWithMin8Length'
+    }
+});
+```
+
+## Encrypting attachments
+
+To store [attachments](/attachments) encrypted, set `encrypted: true` inside the `attachments` key of the schema.
+
+```typescript
+const mySchema = {
+    version: 0,
+    type: 'object',
+    properties: {
+        // ...
+    },
+    attachments: {
+        encrypted: true
+    }
+};
+```
+
+## Password handling
+
+RxDB does not define how you store or obtain the password. You can:
+
+- Prompt the user to enter a password on app start.
+- Retrieve the password from your backend on app start and revoke access by no longer serving it.
+
+The password is fixed for the lifetime of a database. Opening an existing database with a different password throws an error.
+
+To change the password, use one of these approaches:
+
+- Use the [storage migration plugin](/migration) to move data into a new database with a different password.
+- Store a randomly generated meta-password in a separate `RxDatabase` as a [local document](https://rxdb.info/rx-local-document.html), encrypted with the user's actual password. On startup, decrypt the meta-password with the user's password and pass it to `createRxDatabase`.
+
+## Encryption inside workers
+
+When using [Worker RxStorage](https://rxdb.info/rx-storage-worker.html) or [SharedWorker RxStorage](https://rxdb.info/rx-storage-shared-worker.html), run encryption inside the worker. Encryption is CPU-intensive and should not run on the main thread.
+
+You do not need to pass the password inside the worker — it is forwarded automatically from the `createRxDatabase` call on the main thread.
+
+### Encryption with OPFS inside a worker
+
+When wrapping [OPFS](https://rxdb.info/rx-storage-opfs.html) with encryption inside a worker, set `usesRxDatabaseInWorker: true` on the OPFS storage. Without this option, OPFS returns raw JSON strings as a performance optimization, which the encryption wrapper cannot process.
+
+```typescript
+// inside worker.js
+import { getRxStorageOPFS } from 'rxdb-premium/plugins/storage-opfs';
+import { wrappedKeyEncryptionWebCryptoStorage } from 'rxdb-premium/plugins/encryption-web-crypto';
+
+const storage = wrappedKeyEncryptionWebCryptoStorage({
+    storage: getRxStorageOPFS({
+        usesRxDatabaseInWorker: true
+    })
+});
+```
+
+## Asymmetric encryption
+
+The encryption plugins use symmetric encryption for performance. If you need asymmetric (public/private key) encryption, encrypt the password itself with your asymmetric keys and store the encrypted password alongside your data. Decrypt the password with the private key on startup and pass the result to `createRxDatabase`.
+
+## Performance
+
+The Web Crypto-based plugin is approximately 5x faster than the `crypto-js` plugin on write operations because it uses optimized native browser APIs instead of a JavaScript library. Use `encryption-web-crypto` whenever possible.

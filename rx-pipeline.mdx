@@ -1,0 +1,199 @@
+---
+title: "RxPipeline"
+description: "Process writes from a source collection and produce derived data in a destination collection — with leader-election, crash safety, and consistent query results."
+---
+
+An `RxPipeline` runs a handler function whenever documents are written to a source `RxCollection`, and that handler writes derived or transformed data into a destination `RxCollection`. Pipelines are useful for aggregation, denormalization, re-indexing, and building derived datasets.
+
+## Why use a pipeline instead of a plain observable?
+
+You could observe a collection's write stream directly:
+
+```typescript
+mySourceCollection.$.subscribe(event => { /* process */ });
+```
+
+This works in simple cases but has important drawbacks that `RxPipeline` solves:
+
+- **Leader election**: In a multi-tab browser app, only the elected leader tab runs the pipeline. When that tab closes, another tab takes over automatically.
+- **Crash safety**: If the process exits unexpectedly, the pipeline resumes from the last checkpoint on restart. No writes are missed.
+- **Query consistency**: Reads and writes to the destination collection are blocked while the pipeline runs. A query immediately after a source write always reflects the pipeline's output.
+
+```typescript
+await mySourceCollection.insert({ /* ... */ });
+
+// The pipeline has already processed this insert by the time the query resolves.
+const result = await myDestinationCollection.find().exec();
+```
+
+## Install the plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBPipelinePlugin } from 'rxdb/plugins/pipeline';
+addRxPlugin(RxDBPipelinePlugin);
+```
+
+## Creating a pipeline
+
+Call `addPipeline()` on the source collection. Provide a unique `identifier`, a `destination` collection, and a `handler` function.
+
+```typescript
+const pipeline = await mySourceCollection.addPipeline({
+    identifier: 'my-pipeline',           // unique name, used to track checkpoint state
+    destination: myDestinationCollection,
+    handler: async (docs) => {
+        for (const doc of docs) {
+            await myDestinationCollection.insert({
+                id: doc.primary,
+                category: doc.category
+            });
+        }
+    }
+});
+```
+
+The `handler` receives an array of source documents that were written since the last checkpoint. It may be called with multiple documents at once.
+
+## Use cases
+
+### Re-indexing documents from replication
+
+Replicated documents often have fields that cannot be indexed efficiently (like string arrays). Use a pipeline to write a normalized mapping into a separate collection for querying.
+
+```typescript
+const pipeline = await emailCollection.addPipeline({
+    identifier: 'map-email-receivers',
+    destination: emailByReceiverCollection,
+    handler: async (docs) => {
+        for (const doc of docs) {
+            // remove previous mapping for this email
+            await emailByReceiverCollection.find({ emailId: doc.primary }).remove();
+
+            if (!doc.deleted) {
+                // write one record per receiver
+                await emailByReceiverCollection.bulkInsert(
+                    doc.receivers.map(receiver => ({
+                        emailId: doc.primary,
+                        receiver: receiver
+                    }))
+                );
+            }
+        }
+    }
+});
+
+// query efficiently by receiver
+const mailIds = await emailByReceiverCollection.find({
+    receiver: 'foobar@example.com'
+}).exec();
+```
+
+### Full-text search indexing
+
+```typescript
+const pipeline = await emailCollection.addPipeline({
+    identifier: 'email-fulltext-search',
+    destination: mailByWordCollection,
+    handler: async (docs) => {
+        for (const doc of docs) {
+            await mailByWordCollection.find({ emailId: doc.primary }).remove();
+
+            if (!doc.deleted) {
+                const words = doc.text.split(' ');
+                await mailByWordCollection.bulkInsert(
+                    words.map(word => ({
+                        emailId: doc.primary,
+                        word: word
+                    }))
+                );
+            }
+        }
+    }
+});
+
+const matchingEmails = await mailByWordCollection.find({ word: 'foobar' }).exec();
+```
+
+### Fetching server data for each document
+
+```typescript
+const pipeline = await emailCollection.addPipeline({
+    identifier: 'download-data',
+    destination: serverDataCollection,
+    handler: async (docs) => {
+        for (const doc of docs) {
+            const response = await fetch('https://example.com/doc/' + doc.primary);
+            const serverData = await response.json();
+            await serverDataCollection.upsert({
+                id: doc.primary,
+                data: serverData
+            });
+        }
+    }
+});
+```
+
+<Warning>
+When your handler makes HTTP requests, your application is no longer offline-first. Reads to the destination collection are blocked until the handler completes. When the client is offline, those reads will be blocked indefinitely.
+</Warning>
+
+## Pipeline methods
+
+| Method | Description |
+|---|---|
+| `pipeline.awaitIdle()` | Returns a `Promise` that resolves when the pipeline has processed all pending documents. |
+| `pipeline.close()` | Stops the pipeline. Called automatically when the collection or database is closed. |
+| `pipeline.remove()` | Stops the pipeline and removes all stored metadata. Recreating the pipeline will process all source documents from the beginning. |
+
+## Rules for pipeline handlers
+
+### Handlers must be idempotent
+
+A process can exit at any time (user closes a tab, device loses power). The pipeline restarts from the last checkpoint, which means the handler may be called again with documents it already processed. Design handlers so that re-processing the same documents produces the same result.
+
+### Handlers must not throw
+
+If a handler throws an unhandled error, the pipeline stops permanently. Wrap all error-prone code in `try-catch` and handle retries inside the handler.
+
+```typescript
+handler: async (docs) => {
+    for (const doc of docs) {
+        try {
+            await myDestinationCollection.upsert({ id: doc.primary, /* ... */ });
+        } catch (err) {
+            console.error('pipeline handler error:', err);
+            // handle or retry — do not rethrow
+        }
+    }
+}
+```
+
+### Avoid deadlocks between pipelines
+
+While a pipeline runs, all reads and writes to its destination collection are blocked. If two pipelines wait on each other — directly or through `awaitIdle()` — they will deadlock.
+
+```typescript
+// ❌ This creates a deadlock
+
+const pipelineA = await db.files.addPipeline({
+    identifier: 'file-path-sync',
+    destination: db.files,
+    handler: async (docs) => {
+        const folders = await db.folders.find().exec(); // blocks if pipelineB is running
+    }
+});
+
+await db.folders.addPipeline({
+    identifier: 'file-count',
+    destination: db.folders,
+    handler: async () => {
+        await pipelineA.awaitIdle(); // ❌ waits for pipelineA, which waits for folders
+    }
+});
+```
+
+To avoid deadlocks:
+- Never call `awaitIdle()` from inside a pipeline handler.
+- Avoid circular dependencies between pipelines.
+- Keep data flow unidirectional.

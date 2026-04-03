@@ -1,0 +1,139 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "RxDB",
+  "projectDescription": "A fast, local-first, reactive NoSQL database for JavaScript applications that runs in browsers, React Native, Electron, Node.js, and more.",
+  "theme": "luma",
+  "primaryColor": "#ec1d91",
+  "lightColor": "#962e8f",
+  "darkColor": "#d0b6d4",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation",
+              "typescript"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "rx-database",
+              "rx-schema",
+              "rx-collection",
+              "rx-document",
+              "rx-query"
+            ]
+          },
+          {
+            "group": "Storage",
+            "pages": [
+              "rx-storage",
+              "storage-browser",
+              "storage-mobile",
+              "storage-server",
+              "storage-wrappers"
+            ]
+          },
+          {
+            "group": "Replication",
+            "pages": [
+              "replication",
+              "replication-http",
+              "replication-graphql",
+              "replication-webrtc",
+              "replication-couchdb",
+              "replication-firestore",
+              "replication-supabase",
+              "replication-mongodb"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "encryption",
+              "migration",
+              "attachments",
+              "leader-election",
+              "crdt",
+              "rx-pipeline",
+              "rx-state",
+              "plugins"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/rx-database",
+              "api/rx-collection",
+              "api/rx-document",
+              "api/rx-query",
+              "api/rx-schema"
+            ]
+          },
+          {
+            "group": "Plugins",
+            "pages": [
+              "api/plugins-storage",
+              "api/plugins-replication",
+              "api/plugins-validation",
+              "api/plugins-reactivity"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Reactive queries via RxJS observables — UI updates automatically when data changes",
+    "Offline-first and local-first architecture with seamless online sync",
+    "Pluggable storage layer supporting IndexedDB, SQLite, OPFS, MongoDB, FoundationDB, and more",
+    "Multi-tab support with leader election and shared storage",
+    "Real-time replication with CouchDB, Firestore, Supabase, GraphQL, WebRTC, and custom HTTP backends",
+    "JSON Schema-based document validation",
+    "Encryption, key-compression, and schema migration support",
+    "Works in browsers, React Native, Electron, Node.js, Deno, Bun, and Capacitor"
+  ],
+  "publicApiSurface": [
+    "createRxDatabase()",
+    "RxDatabase.addCollections()",
+    "RxCollection.insert()",
+    "RxCollection.find()",
+    "RxCollection.findOne()",
+    "RxDocument.patch()",
+    "RxDocument.remove()",
+    "RxQuery.$  (observable)",
+    "addRxPlugin()",
+    "getRxStorageDexie()",
+    "getRxStorageMemory()",
+    "getRxStorageLocalstorage()",
+    "getRxStorageSQLite()",
+    "getRxStorageFoundationDB()",
+    "getRxStorageMongoDB()",
+    "replicateHTTP()",
+    "replicateGraphQL()",
+    "replicateWebRTC()",
+    "replicateCouchDB()",
+    "replicateFirestore()",
+    "replicateSupabase()",
+    "replicateMongoDB()",
+    "wrappedValidateAjvStorage()",
+    "wrappedKeyCompressionStorage()",
+    "wrappedKeyEncryptionCryptoJsStorage()",
+    "RxDBDevModePlugin",
+    "RxDBLeaderElectionPlugin",
+    "RxDBAttachmentsPlugin",
+    "RxDBMigrationSchemaPlugin",
+    "RxDBCRDTPlugin"
+  ]
+}

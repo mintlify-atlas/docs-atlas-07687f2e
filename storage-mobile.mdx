@@ -1,0 +1,305 @@
+---
+title: "Mobile and desktop storage"
+description: "Use SQLite or Expo Filesystem storage for RxDB in React Native, Expo, Capacitor, and Electron apps."
+keywords: ["sqlite", "react native", "expo", "capacitor", "electron", "mobile storage", "rxdb mobile"]
+---
+
+For mobile and desktop apps, RxDB uses platform-native storage engines. Most platforms ship with a built-in SQLite engine, making it the natural default. For React Native and Expo, the Expo Filesystem storage provides higher performance through JSI bindings.
+
+| Platform | Recommended storage | Package |
+|---|---|---|
+| React Native | SQLite (`react-native-quick-sqlite`) | `rxdb-premium/plugins/storage-sqlite` |
+| Expo | Expo Filesystem | `rxdb-premium/plugins/storage-filesystem-expo` |
+| Capacitor | SQLite (`@capacitor-community/sqlite`) | `rxdb-premium/plugins/storage-sqlite` |
+| Electron | SQLite or Node.js Filesystem | `rxdb-premium/plugins/storage-sqlite` or `rxdb-premium/plugins/storage-filesystem-node` |
+| Tauri | SQLite (`@tauri-apps/plugin-sql`) | `rxdb-premium/plugins/storage-sqlite` |
+
+## SQLite
+
+The SQLite storage works on any platform where a SQLite engine is available. The storage is available in two versions:
+
+- **Trial version** — ships with RxDB core (`rxdb/plugins/storage-sqlite`). Limited to 300 documents, no indexes, not for production use.
+- **Premium version** — full production-ready storage with indexes, attachment support, and performance optimizations (`rxdb-premium/plugins/storage-sqlite`).
+
+The storage uses a `sqliteBasics` adapter to abstract differences between SQLite libraries across platforms. RxDB ships adapters for all common SQLite packages.
+
+<Warning>
+  The trial version does not support indexes and is limited to 300 documents. Use it only for evaluation and prototyping.
+</Warning>
+
+### SQLiteBasics adapters
+
+| Library | Adapter function | Import |
+|---|---|---|
+| `node:sqlite` (Node.js 22+) | `getSQLiteBasicsNodeNative` | `rxdb-premium/plugins/storage-sqlite` |
+| `sqlite3` npm package | `getSQLiteBasicsNode` | `rxdb-premium/plugins/storage-sqlite` |
+| `react-native-quick-sqlite` | `getSQLiteBasicsQuickSQLite` | `rxdb-premium/plugins/storage-sqlite` |
+| `react-native-sqlite-2` | `getSQLiteBasicsWebSQL` | `rxdb-premium/plugins/storage-sqlite` |
+| `expo-sqlite` (async) | `getSQLiteBasicsExpoSQLiteAsync` | `rxdb-premium/plugins/storage-sqlite` |
+| `expo-sqlite` (sync) | `getSQLiteBasicsExpoSQLite` | `rxdb-premium/plugins/storage-sqlite` |
+| `@capacitor-community/sqlite` | `getSQLiteBasicsCapacitor` | `rxdb-premium/plugins/storage-sqlite` |
+| `@tauri-apps/plugin-sql` | `getSQLiteBasicsTauri` | `rxdb-premium/plugins/storage-sqlite` |
+| `wa-sqlite` (browser WASM) | `getSQLiteBasicsWasm` | `rxdb-premium/plugins/storage-sqlite` |
+
+---
+
+## React Native
+
+<Steps>
+  <Step title="Install react-native-quick-sqlite">
+    ```bash
+    npm install react-native-quick-sqlite rxdb rxdb-premium
+    ```
+  </Step>
+  <Step title="Create the database">
+    ```ts
+    import { createRxDatabase } from 'rxdb';
+    import {
+        getRxStorageSQLite,
+        getSQLiteBasicsQuickSQLite
+    } from 'rxdb-premium/plugins/storage-sqlite';
+    import { open } from 'react-native-quick-sqlite';
+
+    const db = await createRxDatabase({
+        name: 'mydb',
+        // Set multiInstance to false for React Native
+        multiInstance: false,
+        storage: getRxStorageSQLite({
+            sqliteBasics: getSQLiteBasicsQuickSQLite(open)
+        })
+    });
+    ```
+  </Step>
+</Steps>
+
+If `react-native-quick-sqlite` does not work in your setup, use `react-native-sqlite-2` as an alternative:
+
+```ts
+import {
+    getRxStorageSQLite,
+    getSQLiteBasicsWebSQL
+} from 'rxdb-premium/plugins/storage-sqlite';
+import SQLite from 'react-native-sqlite-2';
+
+const storage = getRxStorageSQLite({
+    sqliteBasics: getSQLiteBasicsWebSQL(SQLite.openDatabase)
+});
+```
+
+---
+
+## Expo
+
+### Expo Filesystem (recommended)
+
+The Expo Filesystem storage is the fastest storage available for Expo and React Native apps. It bypasses the JavaScript bridge via JSI bindings, which eliminates serialization overhead on every read and write.
+
+```bash
+npm install rxdb rxdb-premium
+```
+
+<Note>
+  The Expo Filesystem storage is a premium plugin. See the [RxDB Premium](https://rxdb.info/premium/) page for access.
+</Note>
+
+### Expo SQLite
+
+For apps that require SQLite specifically, use `expo-sqlite` with the async adapter. Expo SDK 50 or newer is required for Android support.
+
+<Steps>
+  <Step title="Install expo-sqlite">
+    ```bash
+    npx expo install expo-sqlite
+    ```
+  </Step>
+  <Step title="Create the database">
+    ```ts
+    import { createRxDatabase } from 'rxdb';
+    import {
+        getRxStorageSQLite,
+        getSQLiteBasicsExpoSQLiteAsync
+    } from 'rxdb-premium/plugins/storage-sqlite';
+    import * as SQLite from 'expo-sqlite';
+
+    const db = await createRxDatabase({
+        name: 'mydb',
+        multiInstance: false,
+        storage: getRxStorageSQLite({
+            sqliteBasics: getSQLiteBasicsExpoSQLiteAsync(SQLite.openDatabaseAsync)
+        })
+    });
+    ```
+  </Step>
+</Steps>
+
+For older Expo SDK versions that do not have the async API:
+
+```ts
+import {
+    getRxStorageSQLite,
+    getSQLiteBasicsExpoSQLite
+} from 'rxdb-premium/plugins/storage-sqlite';
+import { openDatabase } from 'expo-sqlite';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    multiInstance: false,
+    storage: getRxStorageSQLite({
+        sqliteBasics: getSQLiteBasicsExpoSQLite(openDatabase)
+    })
+});
+```
+
+---
+
+## Capacitor
+
+<Steps>
+  <Step title="Install the Capacitor SQLite plugin">
+    ```bash
+    npm install @capacitor-community/sqlite rxdb rxdb-premium
+    npx cap sync
+    ```
+  </Step>
+  <Step title="Add the iOS database location to your Capacitor config">
+    ```json
+    {
+        "plugins": {
+            "CapacitorSQLite": {
+                "iosDatabaseLocation": "Library/CapacitorDatabase"
+            }
+        }
+    }
+    ```
+  </Step>
+  <Step title="Create the database">
+    ```ts
+    import { createRxDatabase } from 'rxdb';
+    import {
+        getRxStorageSQLite,
+        getSQLiteBasicsCapacitor
+    } from 'rxdb-premium/plugins/storage-sqlite';
+    import {
+        CapacitorSQLite,
+        SQLiteConnection
+    } from '@capacitor-community/sqlite';
+    import { Capacitor } from '@capacitor/core';
+
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
+
+    const db = await createRxDatabase({
+        name: 'mydb',
+        storage: getRxStorageSQLite({
+            sqliteBasics: getSQLiteBasicsCapacitor(sqlite, Capacitor)
+        })
+    });
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Electron
+
+For Electron apps, you can use either the SQLite storage or the [Node.js Filesystem storage](/storage-server#nodejs-filesystem). The recommended architecture runs the storage in the main process and accesses it from the renderer via IPC.
+
+### SQLite in the main process
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import {
+    getRxStorageSQLite,
+    getSQLiteBasicsNodeNative
+} from 'rxdb-premium/plugins/storage-sqlite';
+import { DatabaseSync } from 'node:sqlite';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageSQLite({
+        sqliteBasics: getSQLiteBasicsNodeNative(DatabaseSync)
+    })
+});
+```
+
+For older Node.js versions (before 22), use the `sqlite3` npm package:
+
+```ts
+import {
+    getRxStorageSQLite,
+    getSQLiteBasicsNode
+} from 'rxdb-premium/plugins/storage-sqlite';
+import sqlite3 from 'sqlite3';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageSQLite({
+        sqliteBasics: getSQLiteBasicsNode(sqlite3)
+    })
+});
+```
+
+### Accessing the main process storage from the renderer
+
+Use the `exposeIpcMainRxStorage` function in the main process and `getRxStorageIpcRenderer` in the renderer process. See the [Electron plugin documentation](https://rxdb.info/electron.html) for details.
+
+---
+
+## Tauri
+
+<Steps>
+  <Step title="Add the Tauri SQL plugin">
+    ```bash
+    cargo add tauri-plugin-sql --features sqlite
+    ```
+  </Step>
+  <Step title="Create the database">
+    ```ts
+    import { createRxDatabase } from 'rxdb';
+    import {
+        getRxStorageSQLite,
+        getSQLiteBasicsTauri
+    } from 'rxdb-premium/plugins/storage-sqlite';
+    import sqlite3 from '@tauri-apps/plugin-sql';
+
+    const db = await createRxDatabase({
+        name: 'mydb',
+        storage: getRxStorageSQLite({
+            sqliteBasics: getSQLiteBasicsTauri(sqlite3)
+        })
+    });
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Known issues
+
+- **Missing `Buffer` API**: Some JavaScript runtimes do not include the Node.js `Buffer` API, which SQLite uses to store binary attachments as BLOBs. Set `storeAttachmentsAsBase64String: true` to store attachment data as base64 strings instead. This increases database size but avoids the error.
+
+  ```ts
+  const storage = getRxStorageSQLite({
+      sqliteBasics: getSQLiteBasicsQuickSQLite(open),
+      storeAttachmentsAsBase64String: true
+  });
+  ```
+
+- **Old SQLite version**: The SQLite storage requires SQLite `3.38.0` (released 2022-02-22) or newer because it uses `JSON_EXTRACT` and related JSON functions. If you see `[Error: no such function: JSON_EXTRACT]`, your platform's bundled SQLite is too old.
+
+- **Debugging SQL operations**: Pass a `log` function to capture every SQL statement. Only works with the premium version:
+
+  ```ts
+  const storage = getRxStorageSQLite({
+      sqliteBasics: getSQLiteBasicsCapacitor(sqlite, Capacitor),
+      log: console.log.bind(console)
+  });
+  ```
+
+- **Disabling `WITHOUT ROWID`**: By default, tables are created with the `WITHOUT ROWID` optimization. Some tools (such as Drizzle) do not support this. Disable it with `withoutRowId: false`:
+
+  ```ts
+  const storage = getRxStorageSQLite({
+      sqliteBasics: getSQLiteBasicsCapacitor(sqlite, Capacitor),
+      withoutRowId: false
+  });
+  ```

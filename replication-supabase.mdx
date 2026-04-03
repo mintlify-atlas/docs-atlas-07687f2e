@@ -1,0 +1,254 @@
+---
+title: "Supabase replication"
+description: "Replicate RxDB collections with a Supabase (Postgres) table using PostgREST for pull/push and Supabase Realtime for live updates."
+---
+
+The Supabase replication plugin provides two-way sync between an [RxCollection](/rx-collection) and a Supabase (Postgres) table. It uses **PostgREST** for checkpointed pull and push operations, and **Supabase Realtime** (Postgres logical replication) to stream live changes.
+
+Under the hood the plugin is powered by the [RxDB sync engine](/replication), which handles incremental checkpoints, retry logic, and conflict detection and resolution.
+
+## Key features
+
+- No self-hosted server — clients sync directly with Supabase
+- Two-way replication between Supabase tables and RxDB collections
+- Offline-first with resumable, incremental sync
+- Live updates via Supabase Realtime channels
+- Conflict resolution handled by the RxDB sync engine
+- Works in browsers and Node.js with `@supabase/supabase-js`
+
+## Architecture
+
+Clients connect directly to Supabase using the official JS client. The plugin:
+
+- **Pulls** documents over PostgREST using a checkpoint `(modified, id)` with deterministic ordering.
+- **Pushes** inserts and updates using optimistic concurrency guards.
+- **Streams** live changes via Supabase Realtime to keep up with concurrent writes.
+
+<Note>
+  Protect your data with Row Level Security (RLS) policies. Use the `anon` key on clients and the `service role` key only on trusted servers.
+</Note>
+
+## Setup
+
+<Steps>
+  <Step title="Install dependencies">
+    ```bash
+    npm install rxdb @supabase/supabase-js
+    ```
+  </Step>
+
+  <Step title="Create the Supabase table">
+    The table must satisfy these requirements:
+
+    - Primary key must be type `text` (RxDB primary keys are always strings).
+    - A `_modified` timestamp column (or whichever name you configure in `modifiedField`) tracks the last write time and is used as the replication checkpoint.
+    - A `_deleted` boolean column marks soft-deleted rows. Never hard-delete rows — clients that were offline would miss the deletion.
+    - Enable Realtime on the table so the plugin can stream live changes.
+
+    ```sql
+    create extension if not exists moddatetime schema extensions;
+
+    create table "public"."humans" (
+        "passportId"  text primary key,
+        "firstName"   text not null,
+        "lastName"    text not null,
+        "age"         integer,
+        "_deleted"    boolean DEFAULT false NOT NULL,
+        "_modified"   timestamp with time zone DEFAULT now() NOT NULL
+    );
+
+    -- Auto-update _modified on every row update
+    CREATE TRIGGER update_modified_datetime
+        BEFORE UPDATE ON public.humans
+        FOR EACH ROW
+        EXECUTE FUNCTION extensions.moddatetime('_modified');
+
+    -- Add the table to the Realtime publication
+    ALTER PUBLICATION supabase_realtime ADD TABLE "public"."humans";
+    ```
+  </Step>
+
+  <Step title="Create the RxDB database and collection">
+    The collection schema must mirror the Supabase table. The primary key must match the Supabase column name. Do not include `_modified` or `_deleted` in your schema — the plugin handles those internally.
+
+    ```ts
+    import { createRxDatabase } from 'rxdb/plugins/core';
+    import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+    const db = await createRxDatabase({
+        name: 'mydb',
+        storage: getRxStorageLocalstorage()
+    });
+
+    await db.addCollections({
+        humans: {
+            schema: {
+                version: 0,
+                primaryKey: 'passportId',
+                type: 'object',
+                properties: {
+                    passportId: { type: 'string', maxLength: 100 },
+                    firstName:  { type: 'string' },
+                    lastName:   { type: 'string' },
+                    age:        { type: 'number' }
+                },
+                required: ['passportId', 'firstName', 'lastName']
+            }
+        }
+    });
+    ```
+  </Step>
+
+  <Step title="Create the Supabase client">
+    Create one Supabase client and reuse it across your app. In browsers, use the `anon` key (protected by RLS). On trusted servers you may use the `service role` key, but never expose it to clients.
+
+    <Tabs>
+      <Tab title="Production">
+        ```ts
+        import { createClient } from '@supabase/supabase-js';
+
+        export const supabase = createClient(
+            'https://xyzcompany.supabase.co',
+            'eyJhbGciOi...' // anon key
+        );
+        ```
+      </Tab>
+      <Tab title="Vite">
+        ```ts
+        import { createClient } from '@supabase/supabase-js';
+
+        export const supabase = createClient(
+            import.meta.env.VITE_SUPABASE_URL,
+            import.meta.env.VITE_SUPABASE_ANON_KEY
+        );
+        ```
+      </Tab>
+      <Tab title="Local development">
+        ```ts
+        import { createClient } from '@supabase/supabase-js';
+
+        export const supabase = createClient(
+            'http://127.0.0.1:54321',
+            'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...'
+        );
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Start the replication">
+    Connect your RxDB collection to the Supabase table:
+
+    ```ts
+    import { replicateSupabase } from 'rxdb/plugins/replication-supabase';
+
+    const replication = replicateSupabase({
+        tableName: 'humans',
+        client: supabase,
+        collection: db.humans,
+        replicationIdentifier: 'humans-supabase',
+        live: true,
+
+        pull: {
+            batchSize: 50,
+            // Strip null values — Supabase returns null for optional columns,
+            // but RxDB expects undefined for optional fields
+            modifier: doc => {
+                if (doc.age === null) delete doc.age;
+                return doc;
+            },
+            // Optional: customize the PostgREST query before execution
+            queryBuilder: ({ query }) => {
+                return query.eq('status', 'active');
+            }
+        },
+
+        push: {
+            batchSize: 50
+        }
+
+        // Optional overrides for non-default column names:
+        // modifiedField: '_modified',
+        // deletedField: '_deleted'
+    });
+
+    replication.error$.subscribe(err => console.error('[replication]', err));
+    await replication.awaitInitialReplication();
+    ```
+  </Step>
+</Steps>
+
+## Nullable fields
+
+Supabase returns `null` for optional columns that have no value. RxDB represents missing optional fields as `undefined`. Use `pull.modifier` to strip `null` values before they reach RxDB:
+
+```ts
+pull: {
+    modifier: doc => {
+        Object.entries(doc).forEach(([key, value]) => {
+            if (value === null) delete doc[key];
+        });
+        return doc;
+    }
+}
+```
+
+## Using joins
+
+Use `pull.queryBuilder` to join related tables. Create a new query from `supabase.from()` and return it:
+
+```ts
+const replication = replicateSupabase({
+    pull: {
+        queryBuilder: () => {
+            // Create a new query that joins related tables
+            return supabase.from('humans').select('*, pets(*), toys(*)');
+        }
+    }
+});
+```
+
+## RxSupabaseReplicationState API
+
+The object returned from `replicateSupabase()` is an `RxSupabaseReplicationState` that inherits all methods of [RxReplicationState](/replication#rxreplicationstate-api):
+
+```ts
+replication.error$.subscribe(err => console.error(err));
+replication.active$.subscribe(active => console.log('active:', active));
+
+await replication.awaitInitialReplication();
+await replication.awaitInSync();
+
+await replication.pause();
+await replication.start();
+await replication.cancel();
+```
+
+## FAQ
+
+<details>
+<summary>Should Row Level Security (RLS) be enabled when using Supabase Realtime sync?</summary>
+
+Yes. Without RLS, the `anon` key grants full read and write access to all tables. Configure RLS policies that enforce `auth.uid() = user_id` checks so clients can only read and write their own documents.
+
+</details>
+
+<details>
+<summary>Does Supabase support full offline sync natively?</summary>
+
+Natively, the Supabase JS client does not have an offline-first sync pipeline. The RxDB Supabase plugin adds offline support: local writes are queued and pushed to Supabase when the connection is restored. While offline, reads are served from the local RxDB database.
+
+</details>
+
+<details>
+<summary>How does Supabase Realtime work?</summary>
+
+Supabase Realtime is an Elixir-based WebSocket server that taps into Postgres's logical replication stream (WAL). When a row changes, Realtime parses the WAL entry and broadcasts it to subscribed clients. The RxDB Supabase plugin uses this channel for live change detection and triggers incremental pulls over PostgREST to ensure no data is lost during connection turbulence.
+
+</details>
+
+## Related pages
+
+- [Replication overview](/replication) — sync engine fundamentals
+- [Firestore replication](/replication-firestore) — alternative managed backend
+- [Encryption](/encryption) — encrypt data at rest on the client

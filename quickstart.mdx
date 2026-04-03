@@ -1,80 +1,362 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Build a working reactive app with RxDB. Install, pick a storage, create a database, run reactive queries, and set up replication."
+keywords: ["rxdb quickstart", "rxdb tutorial", "rxdb getting started", "reactive database javascript"]
 ---
 
-## Get started in three steps
+This guide walks you through building a small reactive todo app with RxDB. You will install the library, pick a storage engine, create a database and collection, perform CRUD operations, subscribe to live query results, and set up replication with a backend.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
 
-### Step 1: Set up your local environment
+<Step title="Install">
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+Install RxDB and its peer dependency RxJS:
 
-### Step 2: Deploy your changes
+```bash
+npm install rxdb rxjs
+```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+</Step>
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+<Step title="Pick a storage">
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+RxDB runs in browsers, mobile apps, desktop apps, and servers. Each environment has storage engines suited to it. Choose the one that matches your target runtime.
 
-### Step 3: Go live
+<Tabs>
+  <Tab title="LocalStorage (browser)">
+    Use LocalStorage for the simplest browser setup and small datasets. It has a minimal bundle size and works anywhere `localStorage` is available.
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```typescript
+    import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+    const storage = getRxStorageLocalstorage();
+    ```
+  </Tab>
+  <Tab title="Dexie.js (browser)">
+    Dexie.js wraps IndexedDB and is a solid default for browser apps with medium-sized datasets. It is free and works without any premium access.
+
+    ```typescript
+    import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+    const storage = getRxStorageDexie();
+    ```
+  </Tab>
+  <Tab title="SQLite (Node.js / React Native)">
+    SQLite is the right choice for React Native, Capacitor, Electron, and Node.js environments. A free trial storage is available for experimentation.
+
+    **Node.js trial (free)**
+
+    ```typescript
+    import {
+        getRxStorageSQLiteTrial,
+        getSQLiteBasicsNodeNative
+    } from 'rxdb/plugins/storage-sqlite';
+    import { DatabaseSync } from 'node:sqlite';
+
+    const storage = getRxStorageSQLiteTrial({
+        sqliteBasics: getSQLiteBasicsNodeNative(DatabaseSync)
+    });
+    ```
+
+    **Node.js premium**
+
+    ```typescript
+    import {
+        getRxStorageSQLite,
+        getSQLiteBasicsNode
+    } from 'rxdb-premium/plugins/storage-sqlite';
+    import sqlite3 from 'sqlite3';
+
+    const storage = getRxStorageSQLite({
+        sqliteBasics: getSQLiteBasicsNode(sqlite3)
+    });
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  For a full list of available storages — including OPFS, MongoDB, FoundationDB, DenoKV, and more — see the [Storage](/rx-storage) section.
+</Note>
+
+</Step>
+
+<Step title="Enable dev mode">
+
+The dev-mode plugin adds runtime checks, readable error messages, and API validation. Always enable it during development. Never ship it to production — it increases bundle size and slows down writes.
+
+```typescript
+import { addRxPlugin } from 'rxdb/plugins/core';
+import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+
+addRxPlugin(RxDBDevModePlugin);
+```
+
+To enable it only in development environments:
+
+```typescript
+if (process.env.NODE_ENV !== 'production') {
+    const { RxDBDevModePlugin } = await import('rxdb/plugins/dev-mode');
+    addRxPlugin(RxDBDevModePlugin);
+}
+```
+
+</Step>
+
+<Step title="Add schema validation">
+
+Schema validation wraps your storage and checks that every document you write matches your collection's JSON Schema. It is required when using dev mode and optional in production.
+
+```typescript
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+
+// Wrap your storage with the AJV validator
+const validatedStorage = wrappedValidateAjvStorage({ storage });
+```
+
+<Warning>
+  Schema validation adds CPU overhead and increases bundle size. Use it during development. In production, validate only data that comes from untrusted sources such as user input.
+</Warning>
+
+</Step>
+
+<Step title="Create a database">
+
+A database is the top-level container. It manages collections, coordinates persistence, and exposes reactive change streams.
+
+```typescript
+import { createRxDatabase } from 'rxdb/plugins/core';
+
+const myDatabase = await createRxDatabase({
+    name: 'mydatabase',
+    storage: validatedStorage
+});
+```
+
+</Step>
+
+<Step title="Add a collection">
+
+An `RxCollection` stores and queries documents. It maps to a concept similar to a SQL table. Define its shape using [JSON Schema](https://json-schema.org/).
+
+```typescript
+await myDatabase.addCollections({
+    todos: {
+        schema: {
+            version: 0,
+            primaryKey: 'id',
+            type: 'object',
+            properties: {
+                id: {
+                    type: 'string',
+                    maxLength: 100  // primary key must have maxLength
+                },
+                name: {
+                    type: 'string'
+                },
+                done: {
+                    type: 'boolean'
+                },
+                timestamp: {
+                    type: 'string',
+                    format: 'date-time'
+                }
+            },
+            required: ['id', 'name', 'done', 'timestamp']
+        }
+    }
+});
+```
+
+The `primaryKey` field identifies each document. Its schema entry must include `maxLength` so RxDB can create an appropriate index.
+
+</Step>
+
+<Step title="Insert a document">
+
+```typescript
+const myDocument = await myDatabase.todos.insert({
+    id: 'todo1',
+    name: 'Learn RxDB',
+    done: false,
+    timestamp: new Date().toISOString()
+});
+```
+
+</Step>
+
+<Step title="Run a query">
+
+Use `find()` with a MongoDB-style selector to query documents. Call `.exec()` to get results once as a promise.
+
+```typescript
+const foundDocuments = await myDatabase.todos.find({
+    selector: {
+        done: {
+            $eq: false
+        }
+    }
+}).exec();
+```
+
+</Step>
+
+<Step title="Update a document">
+
+Call `.patch()` on a document to update specific fields without replacing the entire object:
+
+```typescript
+const firstDocument = foundDocuments[0];
+await firstDocument.patch({
+    done: true
+});
+```
+
+</Step>
+
+<Step title="Delete a document">
+
+```typescript
+await firstDocument.remove();
+```
+
+The document is marked as deleted and will no longer appear in queries. Deleted documents are retained internally to support replication conflict resolution.
+
+</Step>
+
+<Step title="Observe a query">
+
+Append `.$` to any `RxQuery` to get an RxJS `Observable`. The observable emits the current result set immediately on subscription, then re-emits whenever the matching data changes.
+
+```typescript
+const observable = myDatabase.todos.find({
+    selector: {
+        done: {
+            $eq: false
+        }
+    }
+}).$;
+
+observable.subscribe(notDoneDocs => {
+    console.log('Active todos:', notDoneDocs.length);
+    // Re-render your UI here
+});
+```
+
+You can also observe a single field on a document:
+
+```typescript
+myDocument.done$.subscribe(isDone => {
+    console.log('done:', isDone);
+});
+```
+
+</Step>
+
+<Step title="Sync with replication">
+
+RxDB has built-in replication plugins that sync your local database with a server. Pick the one that matches your backend.
+
+<Tabs>
+  <Tab title="HTTP">
+    Implement `push` and `pull` handlers that communicate with your own HTTP endpoints:
+
+    HTTP replication uses `replicateRxCollection` from the base replication plugin. Implement `push` and `pull` handlers that communicate with your own HTTP endpoints:
+
+    ```typescript
+    import { replicateRxCollection } from 'rxdb/plugins/replication';
+
+    const replicationState = await replicateRxCollection({
+        collection: myDatabase.todos,
+        replicationIdentifier: 'my-http-replication',
+        push: {
+            handler: async (rows) => {
+                return fetch('https://example.com/api/todos/push', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(rows),
+                }).then((res) => res.json());
+            },
+        },
+        pull: {
+            handler: async (lastCheckpoint) => {
+                return fetch(
+                    'https://example.com/api/todos/pull?' +
+                    new URLSearchParams({
+                        checkpoint: JSON.stringify(lastCheckpoint)
+                    }),
+                ).then((res) => res.json());
+            },
+            stream$: /* optional SSE stream observable */undefined
+        },
+    });
+    ```
+  </Tab>
+  <Tab title="GraphQL">
+    ```typescript
+    import { replicateGraphQL } from 'rxdb/plugins/replication-graphql';
+
+    replicateGraphQL({
+        collection: myDatabase.todos,
+        url: 'https://example.com/graphql',
+        push: { batchSize: 50 },
+        pull: { batchSize: 50 }
+    });
+    ```
+  </Tab>
+  <Tab title="WebRTC (P2P)">
+    Replicate directly between devices without a server. Useful for prototyping replication without any backend infrastructure:
+
+    ```typescript
+    import {
+        replicateWebRTC,
+        getConnectionHandlerSimplePeer
+    } from 'rxdb/plugins/replication-webrtc';
+
+    replicateWebRTC({
+        collection: myDatabase.todos,
+        connectionHandlerCreator: getConnectionHandlerSimplePeer({}),
+        topic: 'my-app-todos',  // any app-specific room ID
+        secret: 'mysecret',
+        pull: {},
+        push: {}
+    });
+    ```
+  </Tab>
+  <Tab title="CouchDB">
+    ```typescript
+    import { replicateCouchDB } from 'rxdb/plugins/replication-couchdb';
+
+    replicateCouchDB({
+        collection: myDatabase.todos,
+        url: 'http://example.com/todos/',
+        push: {},
+        pull: {}
+    });
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Additional replication plugins are available for Firestore, Supabase, MongoDB, WebSocket, NATS, and more. See the [Replication](/replication) section.
+</Note>
+
+</Step>
+
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Installation" icon="download" href="/installation">
+    Storage plugins, peer dependencies, framework-specific setup, and polyfills.
+  </Card>
+  <Card title="TypeScript integration" icon="file-code" href="/typescript">
+    Define typed schemas, collections, and ORM methods for full end-to-end type safety.
+  </Card>
+  <Card title="Core concepts" icon="book" href="/rx-database">
+    Deep dive into RxDatabase, RxCollection, RxDocument, and RxQuery.
+  </Card>
+  <Card title="Example projects" icon="github" href="https://github.com/pubkey/rxdb/tree/master/examples">
+    CI-tested example apps for Angular, React, React Native, Electron, and more.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

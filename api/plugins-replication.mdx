@@ -1,0 +1,697 @@
+---
+title: 'Replication plugins'
+description: 'API reference for RxDB replication plugins. Sync your local database with remote backends.'
+keywords: ['rxdb', 'replication', 'sync', 'graphql', 'couchdb', 'firestore', 'supabase', 'webrtc', 'websocket', 'mongodb']
+---
+
+Replication plugins sync local RxDB collections with a remote backend. All replication functions return an `RxReplicationState` (or a subclass) that lets you observe sync status and control the replication lifecycle.
+
+---
+
+## replicateRxCollection()
+
+The base replication primitive. Use this to implement custom replication against any backend that you can reach with a `pull` handler, a `push` handler, or both.
+
+**Import**
+
+```typescript
+import { replicateRxCollection } from 'rxdb/plugins/replication';
+```
+
+**Signature**
+
+```typescript
+function replicateRxCollection<RxDocType, CheckpointType>(
+  options: ReplicationOptions<RxDocType, CheckpointType>
+): RxReplicationState<RxDocType, CheckpointType>
+```
+
+### Options
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  A unique string that identifies this replication. RxDB uses it to store checkpoint metadata so replication can resume after a restart. Include the remote URL if replicating to a server.
+</ParamField>
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local collection to replicate.
+</ParamField>
+
+<ParamField path="body.pull" type="ReplicationPullOptions">
+  Configuration for the pull direction (remote to local).
+
+  <Expandable title="ReplicationPullOptions">
+    <ParamField path="body.pull.handler" type="(checkpoint, batchSize) => Promise<{ documents, checkpoint }>" required>
+      Called by RxDB to fetch changes from the remote since the last checkpoint. Must return an array of documents and the new checkpoint.
+    </ParamField>
+    <ParamField path="body.pull.stream$" type="Observable">
+      An observable that emits new remote changes in real time. Required for live replication.
+    </ParamField>
+    <ParamField path="body.pull.batchSize" type="number" default="100">
+      Number of documents to fetch per pull request.
+    </ParamField>
+    <ParamField path="body.pull.modifier" type="(doc) => Promise<doc>">
+      Transform each pulled document before it is written locally.
+    </ParamField>
+    <ParamField path="body.pull.initialCheckpoint" type="any">
+      Start pulling from this checkpoint instead of the beginning.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="body.push" type="ReplicationPushOptions">
+  Configuration for the push direction (local to remote).
+
+  <Expandable title="ReplicationPushOptions">
+    <ParamField path="body.push.handler" type="(rows) => Promise<conflicts>" required>
+      Called with an array of local write rows to send to the remote. Must return an array of conflicting document states from the remote (empty array if no conflicts).
+    </ParamField>
+    <ParamField path="body.push.batchSize" type="number" default="100">
+      Number of documents to send per push request.
+    </ParamField>
+    <ParamField path="body.push.modifier" type="(doc) => Promise<doc | null>">
+      Transform each document before it is sent. Return `null` to skip the document.
+    </ParamField>
+    <ParamField path="body.push.initialCheckpoint" type="any">
+      Start pushing from this checkpoint.
+    </ParamField>
+    <ParamField path="body.push.waitBeforePersist" type="() => Promise<any>">
+      Called before each upstream write cycle. Use to batch writes or defer until idle.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="body.deletedField" type="string" default="_deleted">
+  The field name used to mark documents as deleted on the remote. Override if your backend uses a different field such as `isDeleted`.
+</ParamField>
+
+<ParamField path="body.live" type="boolean" default="true">
+  When `true`, the replication runs continuously. When `false`, it syncs once and then cancels itself.
+</ParamField>
+
+<ParamField path="body.retryTime" type="number" default="5000">
+  Milliseconds to wait before retrying a failed request.
+</ParamField>
+
+<ParamField path="body.waitForLeadership" type="boolean" default="true">
+  In multi-tab applications, only the leader tab runs the replication.
+</ParamField>
+
+<ParamField path="body.autoStart" type="boolean" default="true">
+  Start replication immediately. Set to `false` and call `replicationState.start()` manually when you need deferred startup.
+</ParamField>
+
+### RxReplicationState methods
+
+| Method | Description |
+|--------|-------------|
+| `start()` | Start or resume the replication. |
+| `pause()` | Pause replication without canceling it. |
+| `cancel()` | Stop replication permanently. |
+| `remove()` | Cancel replication and delete all stored checkpoint metadata. |
+| `awaitInitialReplication()` | Resolves when the first sync cycle finishes. |
+| `awaitInSync()` | Resolves when all local and remote changes are fully synchronized. |
+| `reSync()` | Force an immediate resync cycle. |
+
+### RxReplicationState observables
+
+| Observable | Emits |
+|------------|-------|
+| `received$` | Each document received from the remote. |
+| `sent$` | Each document sent to the remote. |
+| `error$` | Errors from the remote endpoint. |
+| `canceled$` | `true` when replication is stopped. |
+| `active$` | `true` when a sync cycle is running. |
+
+**Example**
+
+```typescript
+import { replicateRxCollection } from 'rxdb/plugins/replication';
+import { Subject } from 'rxjs';
+
+const pullStream$ = new Subject();
+
+const replicationState = replicateRxCollection({
+  replicationIdentifier: 'my-rest-replication-https://example.com/api/sync',
+  collection: myCollection,
+  pull: {
+    async handler(checkpoint, batchSize) {
+      const response = await fetch(
+        `https://example.com/api/changes?since=${checkpoint ?? 0}&limit=${batchSize}`
+      );
+      const data = await response.json();
+      return {
+        documents: data.documents,
+        checkpoint: data.checkpoint,
+      };
+    },
+    stream$: pullStream$.asObservable(),
+    batchSize: 50,
+  },
+  push: {
+    async handler(rows) {
+      const response = await fetch('https://example.com/api/push', {
+        method: 'POST',
+        body: JSON.stringify(rows),
+        headers: { 'content-type': 'application/json' },
+      });
+      return response.json(); // conflicts
+    },
+    batchSize: 50,
+  },
+  live: true,
+  retryTime: 5000,
+});
+
+replicationState.error$.subscribe(err => console.error('Replication error:', err));
+
+await replicationState.awaitInitialReplication();
+console.log('Initial sync complete');
+```
+
+---
+
+## replicateGraphQL()
+
+Replicates a collection against a GraphQL endpoint. Supports HTTP polling for pull and WebSocket subscriptions for live push streams.
+
+**Import**
+
+```typescript
+import { replicateGraphQL } from 'rxdb/plugins/replication-graphql';
+```
+
+**Signature**
+
+```typescript
+function replicateGraphQL<RxDocType, CheckpointType>(
+  options: SyncOptionsGraphQL<RxDocType, CheckpointType>
+): RxGraphQLReplicationState<RxDocType, CheckpointType>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local collection to replicate.
+</ParamField>
+
+<ParamField path="body.url" type="GraphQLServerUrl" required>
+  Server URL(s). Use `http` for queries/mutations and `ws` for subscriptions.
+
+  ```typescript
+  { http: 'https://example.com/graphql', ws: 'wss://example.com/graphql' }
+  ```
+</ParamField>
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  Unique identifier for this replication.
+</ParamField>
+
+<ParamField path="body.headers" type="object">
+  HTTP headers sent with every request (e.g. `Authorization`).
+</ParamField>
+
+<ParamField path="body.pull.queryBuilder" type="(checkpoint, limit) => GraphQLQuery" required>
+  Returns the GraphQL query and variables to fetch changes since the given checkpoint.
+</ParamField>
+
+<ParamField path="body.pull.streamQueryBuilder" type="(headers) => GraphQLQuery">
+  Returns a GraphQL subscription query for real-time updates over WebSocket. Required for live replication with `ws`.
+</ParamField>
+
+<ParamField path="body.push.queryBuilder" type="(rows) => GraphQLQuery" required>
+  Returns the GraphQL mutation and variables to push local changes.
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateGraphQL } from 'rxdb/plugins/replication-graphql';
+
+const replicationState = replicateGraphQL({
+  collection: myCollection,
+  url: {
+    http: 'https://example.com/graphql',
+    ws: 'wss://example.com/graphql',
+  },
+  replicationIdentifier: 'my-graphql-replication',
+  headers: { Authorization: 'Bearer my-token' },
+  pull: {
+    queryBuilder(checkpoint, limit) {
+      return {
+        query: `
+          query GetChanges($checkpoint: CheckpointInput, $limit: Int!) {
+            todoChanges(checkpoint: $checkpoint, limit: $limit) {
+              documents { id title done _deleted }
+              checkpoint { id updatedAt }
+            }
+          }
+        `,
+        variables: { checkpoint, limit },
+      };
+    },
+    batchSize: 50,
+    dataPath: 'data.todoChanges',
+  },
+  push: {
+    queryBuilder(rows) {
+      return {
+        query: `
+          mutation PushTodos($rows: [TodoPushRow!]!) {
+            pushTodos(rows: $rows) { id title done _deleted }
+          }
+        `,
+        variables: { rows },
+      };
+    },
+    batchSize: 50,
+    dataPath: 'data.pushTodos',
+  },
+  live: true,
+});
+```
+
+---
+
+## replicateCouchDB()
+
+Replicates a collection to and from a CouchDB (or compatible) endpoint using the CouchDB changes feed protocol.
+
+**Import**
+
+```typescript
+import { replicateCouchDB } from 'rxdb/plugins/replication-couchdb';
+```
+
+**Signature**
+
+```typescript
+function replicateCouchDB<RxDocType>(
+  options: SyncOptionsCouchDB<RxDocType>
+): RxCouchDBReplicationState<RxDocType>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local collection to replicate.
+</ParamField>
+
+<ParamField path="body.url" type="string" required>
+  The CouchDB database URL. Must end with a `/`.
+</ParamField>
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  Unique identifier for this replication.
+</ParamField>
+
+<ParamField path="body.fetch" type="function">
+  Custom fetch function. Defaults to the global `fetch`.
+</ParamField>
+
+<ParamField path="body.pull" type="object">
+  Enable pulling from CouchDB. Pass an empty object `{}` to use defaults.
+
+  <Expandable title="pull options">
+    <ParamField path="body.pull.batchSize" type="number" default="20">
+      Documents per pull request.
+    </ParamField>
+    <ParamField path="body.pull.heartbeat" type="number" default="60000">
+      Heartbeat interval in milliseconds for the long-polling change feed.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="body.push" type="object">
+  Enable pushing to CouchDB.
+
+  <Expandable title="push options">
+    <ParamField path="body.push.batchSize" type="number" default="100">
+      Documents per push request.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateCouchDB } from 'rxdb/plugins/replication-couchdb';
+
+const replicationState = replicateCouchDB({
+  collection: myCollection,
+  url: 'https://myuser:mypassword@couchdb.example.com/mydb/',
+  replicationIdentifier: 'my-couchdb-replication',
+  pull: { batchSize: 50 },
+  push: { batchSize: 50 },
+  live: true,
+});
+
+await replicationState.awaitInitialReplication();
+```
+
+---
+
+## replicateWebRTC()
+
+Peer-to-peer replication between browser tabs or devices using WebRTC data channels. Returns an `RxWebRTCReplicationPool` that manages connections to multiple peers simultaneously.
+
+**Import**
+
+```typescript
+import { replicateWebRTC } from 'rxdb/plugins/replication-webrtc';
+```
+
+**Signature**
+
+```typescript
+async function replicateWebRTC<RxDocType, PeerType>(
+  options: SyncOptionsWebRTC<RxDocType, PeerType>
+): Promise<RxWebRTCReplicationPool<RxDocType, PeerType>>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local collection to replicate.
+</ParamField>
+
+<ParamField path="body.connectionHandlerCreator" type="function" required>
+  A factory function that creates the WebRTC connection handler. RxDB ships `getConnectionHandlerSimplePeer()` for use with the `simple-peer` library.
+</ParamField>
+
+<ParamField path="body.topic" type="string" required>
+  A shared topic string that identifies the replication room. All peers using the same topic will replicate with each other.
+</ParamField>
+
+<ParamField path="body.pull" type="object">
+  Pull options. Pass `{}` to enable pulling with defaults.
+</ParamField>
+
+<ParamField path="body.push" type="object">
+  Push options. Pass `{}` to enable pushing with defaults.
+</ParamField>
+
+<ParamField path="body.isPeerValid" type="(peer) => Promise<boolean>">
+  Optional filter function. Return `false` to reject a specific peer.
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateWebRTC, getConnectionHandlerSimplePeer } from 'rxdb/plugins/replication-webrtc';
+
+const pool = await replicateWebRTC({
+  collection: myCollection,
+  topic: 'my-app-todos-v1',
+  connectionHandlerCreator: getConnectionHandlerSimplePeer({
+    signalingServerUrl: 'wss://signaling.example.com',
+  }),
+  pull: {},
+  push: {},
+});
+
+pool.error$.subscribe(err => console.error('WebRTC error:', err));
+
+// Wait for the first peer to connect
+await pool.awaitFirstPeer();
+```
+
+---
+
+## replicateFirestore()
+
+Replicates a collection to and from a Cloud Firestore collection.
+
+**Import**
+
+```typescript
+import { replicateFirestore } from 'rxdb/plugins/replication-firestore';
+```
+
+**Signature**
+
+```typescript
+function replicateFirestore<RxDocType>(
+  options: SyncOptionsFirestore<RxDocType>
+): RxFirestoreReplicationState<RxDocType>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local RxDB collection.
+</ParamField>
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  Unique identifier for this replication.
+</ParamField>
+
+<ParamField path="body.firestore" type="FirestoreOptions" required>
+  Firestore connection details.
+
+  <Expandable title="FirestoreOptions">
+    <ParamField path="body.firestore.database" type="Firestore" required>
+      The initialized Firestore database instance.
+    </ParamField>
+    <ParamField path="body.firestore.collection" type="CollectionReference" required>
+      The Firestore collection reference to replicate against.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField path="body.serverTimestampField" type="string" default="serverTimestamp">
+  The Firestore field used to track server-side write timestamps for ordering. Must not be a field in the RxDB schema.
+</ParamField>
+
+<ParamField path="body.pull" type="object">
+  Enable pulling. Optionally provide `filter` (an array of Firestore `QueryConstraint`) to limit which documents are pulled.
+</ParamField>
+
+<ParamField path="body.push" type="object">
+  Enable pushing. Optionally provide a `filter` function to exclude certain documents.
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateFirestore } from 'rxdb/plugins/replication-firestore';
+import { initializeApp } from 'firebase/app';
+import { getFirestore, collection } from 'firebase/firestore';
+
+const app = initializeApp({ /* firebase config */ });
+const firestore = getFirestore(app);
+
+const replicationState = replicateFirestore({
+  collection: myCollection,
+  replicationIdentifier: 'my-firestore-replication',
+  firestore: {
+    database: firestore,
+    collection: collection(firestore, 'todos'),
+  },
+  pull: {},
+  push: {},
+  live: true,
+});
+
+await replicationState.awaitInitialReplication();
+```
+
+---
+
+## replicateSupabase()
+
+Replicates a collection to and from a Supabase table, using Supabase Realtime for live updates.
+
+**Import**
+
+```typescript
+import { replicateSupabase } from 'rxdb/plugins/replication-supabase';
+```
+
+**Signature**
+
+```typescript
+function replicateSupabase<RxDocType>(
+  options: SyncOptionsSupabase<RxDocType>
+): RxSupabaseReplicationState<RxDocType>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local RxDB collection.
+</ParamField>
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  Unique identifier for this replication.
+</ParamField>
+
+<ParamField path="body.client" type="SupabaseClient" required>
+  An initialized Supabase client instance.
+</ParamField>
+
+<ParamField path="body.tableName" type="string" required>
+  The Supabase table name to replicate against.
+</ParamField>
+
+<ParamField path="body.modifiedField" type="string" default="modified">
+  Column used to track when a row was last modified. RxDB uses this for ordering changes during pull.
+</ParamField>
+
+<ParamField path="body.deletedField" type="string" default="deleted">
+  Column used to mark soft-deleted rows.
+</ParamField>
+
+<ParamField path="body.pull" type="object">
+  Enable pulling. Optionally provide a `queryBuilder` to customize the Supabase query.
+</ParamField>
+
+<ParamField path="body.push" type="object">
+  Enable pushing.
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateSupabase } from 'rxdb/plugins/replication-supabase';
+import { createClient } from '@supabase/supabase-js';
+
+const supabase = createClient('https://xyz.supabase.co', 'public-anon-key');
+
+const replicationState = replicateSupabase({
+  collection: myCollection,
+  replicationIdentifier: 'my-supabase-replication',
+  client: supabase,
+  tableName: 'todos',
+  pull: {},
+  push: {},
+  live: true,
+});
+
+await replicationState.awaitInitialReplication();
+```
+
+---
+
+## replicateWithWebsocketServer()
+
+Replicates a collection with an RxDB WebSocket replication server over a WebSocket connection. The server must be created with `startRxStorageRemoteWebsocketServer()` from `rxdb/plugins/storage-remote-websocket`.
+
+**Import**
+
+```typescript
+import { replicateWithWebsocketServer } from 'rxdb/plugins/replication-websocket';
+```
+
+**Signature**
+
+```typescript
+async function replicateWithWebsocketServer<RxDocType, CheckpointType>(
+  options: WebsocketClientOptions<RxDocType>
+): Promise<RxReplicationState<RxDocType, CheckpointType>>
+```
+
+### Key options
+
+<ParamField path="body.collection" type="RxCollection" required>
+  The local collection to replicate.
+</ParamField>
+
+<ParamField path="body.url" type="string" required>
+  WebSocket server URL, e.g. `'ws://localhost:8080'`.
+</ParamField>
+
+<ParamField path="body.replicationIdentifier" type="string" required>
+  Unique identifier for this replication.
+</ParamField>
+
+<ParamField path="body.batchSize" type="number">
+  Documents per pull/push batch.
+</ParamField>
+
+<ParamField path="body.headers" type="object">
+  Headers sent as an `auth` message on connection. Use for authentication.
+</ParamField>
+
+**Example**
+
+```typescript
+import { replicateWithWebsocketServer } from 'rxdb/plugins/replication-websocket';
+
+const replicationState = await replicateWithWebsocketServer({
+  collection: myCollection,
+  url: 'ws://localhost:8080',
+  replicationIdentifier: 'my-websocket-replication',
+});
+
+await replicationState.awaitInitialReplication();
+```
+
+---
+
+## replicateMongoDB()
+
+Replicates a collection to and from a MongoDB collection on the server side. Available from `rxdb/plugins/replication-mongodb`.
+
+**Example**
+
+```typescript
+import { replicateMongoDB } from 'rxdb/plugins/replication-mongodb';
+
+const replicationState = replicateMongoDB({
+  collection: myCollection,
+  replicationIdentifier: 'my-mongodb-replication',
+  mongoCollection: mongoDb.collection('todos'),
+  pull: {},
+  push: {},
+  live: true,
+});
+```
+
+---
+
+## replicateAppwrite()
+
+Replicates a collection to and from an Appwrite database collection. Available from `rxdb/plugins/replication-appwrite`.
+
+**Example**
+
+```typescript
+import { replicateAppwrite } from 'rxdb/plugins/replication-appwrite';
+import { Client, Databases } from 'appwrite';
+
+const client = new Client().setEndpoint('https://cloud.appwrite.io/v1').setProject('my-project');
+
+const replicationState = replicateAppwrite({
+  collection: myCollection,
+  replicationIdentifier: 'my-appwrite-replication',
+  appwriteClient: client,
+  databaseId: 'my-database',
+  collectionId: 'todos',
+  pull: {},
+  push: {},
+});
+```
+
+---
+
+## replicateNATS()
+
+Replicates a collection over NATS JetStream. Available from `rxdb/plugins/replication-nats`.
+
+**Example**
+
+```typescript
+import { replicateNATS } from 'rxdb/plugins/replication-nats';
+import { connect } from 'nats';
+
+const natsConnection = await connect({ servers: 'nats://localhost:4222' });
+
+const replicationState = replicateNATS({
+  collection: myCollection,
+  replicationIdentifier: 'my-nats-replication',
+  connection: natsConnection,
+  streamName: 'TODOS',
+  pull: {},
+  push: {},
+});
+```

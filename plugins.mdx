@@ -1,0 +1,309 @@
+---
+title: "Plugins"
+description: "Extend RxDB with built-in plugins or write your own. Plugins add methods to prototypes, register hooks, and override internal behavior."
+---
+
+RxDB uses a plugin system to keep the core library small. All optional functionality — attachments, encryption, migration, dev-mode checks, leader election, and more — is delivered as plugins. You add a plugin once globally with `addRxPlugin()` and it applies to all databases and collections created afterwards.
+
+## Adding a plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+
+addRxPlugin(RxDBDevModePlugin);
+```
+
+Plugins are registered globally and cannot be removed. Adding the same plugin twice is a no-op. Adding two different plugins with the same `name` throws an error.
+
+## Built-in plugins
+
+<AccordionGroup>
+  <Accordion title="dev-mode — RxDBDevModePlugin">
+    Adds runtime checks, readable error messages, schema validation, and immutability guards. Always use it in development, never in production.
+
+    ```typescript
+    import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+    addRxPlugin(RxDBDevModePlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="attachments — RxDBAttachmentsPlugin">
+    Enables binary attachment storage on documents (`putAttachment`, `getAttachment`, `allAttachments`).
+
+    ```typescript
+    import { RxDBAttachmentsPlugin } from 'rxdb/plugins/attachments';
+    addRxPlugin(RxDBAttachmentsPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="leader-election — RxDBLeaderElectionPlugin">
+    Elects a single leader across multiple browser tabs or Node.js processes. Use with `db.waitForLeadership()` to run replication only in the leader.
+
+    ```typescript
+    import { RxDBLeaderElectionPlugin } from 'rxdb/plugins/leader-election';
+    addRxPlugin(RxDBLeaderElectionPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="migration-schema — RxDBMigrationSchemaPlugin">
+    Transforms stored documents when a collection schema version is incremented.
+
+    ```typescript
+    import { RxDBMigrationSchemaPlugin } from 'rxdb/plugins/migration-schema';
+    addRxPlugin(RxDBMigrationSchemaPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="crdt — RxDBcrdtPlugin">
+    Enables Conflict-free Replicated Data Type operations for automatic conflict resolution during replication.
+
+    ```typescript
+    import { RxDBcrdtPlugin } from 'rxdb/plugins/crdt';
+    addRxPlugin(RxDBcrdtPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="pipeline — RxDBPipelinePlugin">
+    Adds `collection.addPipeline()` for streaming writes from a source collection to a destination collection with leader-election and crash safety.
+
+    ```typescript
+    import { RxDBPipelinePlugin } from 'rxdb/plugins/pipeline';
+    addRxPlugin(RxDBPipelinePlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="state — RxDBStatePlugin">
+    Adds `database.addState()` for a schema-free, reactive, persistent key-value store.
+
+    ```typescript
+    import { RxDBStatePlugin } from 'rxdb/plugins/state';
+    addRxPlugin(RxDBStatePlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="cleanup — RxDBCleanupPlugin">
+    Periodically removes deleted documents from storage that are no longer needed for replication, keeping storage compact.
+
+    ```typescript
+    import { RxDBCleanupPlugin } from 'rxdb/plugins/cleanup';
+    addRxPlugin(RxDBCleanupPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="backup — RxDBBackupPlugin">
+    Writes the database state to the filesystem as JSON files (Node.js only). Supports one-time and live backup modes.
+
+    ```typescript
+    import { RxDBBackupPlugin } from 'rxdb/plugins/backup';
+    addRxPlugin(RxDBBackupPlugin);
+    ```
+  </Accordion>
+
+  <Accordion title="json-dump — RxDBJsonDumpPlugin">
+    Adds `collection.exportJSON()` and `collection.importJSON()` methods to serialize and restore collection data as JSON. Useful for data export, seeding, and testing.
+
+    ```typescript
+    import { RxDBJsonDumpPlugin } from 'rxdb/plugins/json-dump';
+    addRxPlugin(RxDBJsonDumpPlugin);
+
+    // Export
+    const dump = await myCollection.exportJSON();
+
+    // Import
+    await myCollection.importJSON(dump);
+    ```
+  </Accordion>
+
+  <Accordion title="local-documents — RxDBLocalDocumentsPlugin">
+    Adds `getLocalDocument()` and `insertLocalDocument()` to databases and collections. Local documents are not replicated and are not subject to schema validation. Useful for storing app configuration or user preferences.
+
+    ```typescript
+    import { RxDBLocalDocumentsPlugin } from 'rxdb/plugins/local-documents';
+    addRxPlugin(RxDBLocalDocumentsPlugin);
+
+    // Must also enable localDocuments on the database or collection
+    const db = await createRxDatabase({ name: 'mydb', storage, localDocuments: true });
+    await db.insertLocalDocument('settings', { theme: 'dark' });
+    const doc = await db.getLocalDocument('settings');
+    ```
+  </Accordion>
+
+  <Accordion title="query-builder — RxDBQueryBuilderPlugin">
+    Adds a chainable Mongoose-style query builder API on top of the standard Mango query interface. Call `.where()`, `.gt()`, `.lt()`, `.regex()`, etc. instead of constructing selector objects manually.
+
+    ```typescript
+    import { RxDBQueryBuilderPlugin } from 'rxdb/plugins/query-builder';
+    addRxPlugin(RxDBQueryBuilderPlugin);
+
+    const results = await myCollection.find()
+      .where('age').gt(18)
+      .where('name').regex(/^A/)
+      .sort('age')
+      .exec();
+    ```
+  </Accordion>
+
+  <Accordion title="update — RxDBUpdatePlugin">
+    Adds `document.update()` and `query.update()` methods that accept MongoDB-style update operators such as `$set`, `$inc`, `$push`, `$unset`, and more.
+
+    ```typescript
+    import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+    addRxPlugin(RxDBUpdatePlugin);
+
+    await myDocument.update({
+      $set: { name: 'Alice' },
+      $inc: { age: 1 }
+    });
+
+    // Update all matching documents
+    await myCollection.find({ selector: { done: false } }).update({
+      $set: { done: true }
+    });
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Plugin shape
+
+A plugin is a plain JavaScript object with the following structure:
+
+```typescript
+const myPlugin = {
+    // required: identifies this as an RxDB plugin
+    rxdb: true,
+
+    // optional: called once when the plugin is first added
+    init() {
+        // initialize plugin state, import other plugins, etc.
+    },
+
+    // extend internal class prototypes
+    prototypes: {
+        // add a method to every RxCollection instance
+        RxCollection: (proto) => {
+            proto.hello = function() {
+                return 'world';
+            };
+        },
+        // other available prototypes:
+        // RxSchema, RxDocument, RxQuery, RxDatabase
+    },
+
+    // overwrite static internal functions
+    overwritable: {
+        validatePassword: function(password) {
+            if (!password || typeof password !== 'string' || password.length < 10) {
+                throw new TypeError('password is not valid');
+            }
+        }
+    },
+
+    // register lifecycle hooks
+    hooks: {
+        createRxDocument: {
+            after: function(doc) {
+                doc.foo = 'bar';  // add a property to every new document
+            }
+        }
+    }
+};
+
+addRxPlugin(myPlugin);
+```
+
+## Plugin properties
+
+### `rxdb`
+
+Must be `true`. This flag identifies the object as a valid RxDB plugin. `addRxPlugin` throws if this is missing.
+
+### `init()`
+
+Called once when the plugin is first added. Use it to set up plugin-level state or load dependencies.
+
+### `prototypes`
+
+A map from class name to a function that receives and mutates the class prototype. Available prototype targets:
+
+| Key | Class |
+|---|---|
+| `RxSchema` | `RxSchema.prototype` |
+| `RxDocument` | `basePrototype` (document instance methods) |
+| `RxQuery` | `RxQueryBase.prototype` |
+| `RxCollection` | `RxCollectionBase.prototype` |
+| `RxDatabase` | `RxDatabaseBase.prototype` |
+
+```typescript
+prototypes: {
+    RxDocument: (proto) => {
+        proto.toJSON = function() {
+            return { ...this._data };
+        };
+    }
+}
+```
+
+### `overwritable`
+
+Replaces static utility functions used internally. See [`src/overwritable.ts`](https://github.com/pubkey/rxdb/blob/master/src/overwritable.ts) for the full list.
+
+### `hooks`
+
+Registers `before` or `after` callbacks for RxDB lifecycle events. `before` hooks run before any existing hooks; `after` hooks run last.
+
+Available hooks include: `createRxDatabase`, `createRxCollection`, `createRxDocument`, `preCreateRxSchema`, `preAddRxPlugin`, and others. See [`src/hooks.ts`](https://github.com/pubkey/rxdb/blob/master/src/hooks.ts) for the full list.
+
+```typescript
+hooks: {
+    createRxDocument: {
+        after: (doc) => {
+            // runs after every document is created
+            doc.createdAt = Date.now();
+        }
+    },
+    createRxCollection: {
+        before: ({ collection }) => {
+            console.log('creating collection:', collection.name);
+        }
+    }
+}
+```
+
+## Passing options to a plugin
+
+`RxDatabase` and `RxCollection` both accept an `options` field for plugin-specific configuration.
+
+```typescript
+const { foo } = await myDatabase.addCollections({
+    foo: {
+        schema: mySchema,
+        options: {
+            myPluginSetting: 'value'
+        }
+    }
+});
+
+// read options inside the plugin
+foo.options.myPluginSetting; // 'value'
+```
+
+## Complete example: custom collection method
+
+```typescript
+const myPlugin = {
+    rxdb: true,
+    prototypes: {
+        RxCollection: (proto) => {
+            proto.countDocuments = async function() {
+                const docs = await this.find().exec();
+                return docs.length;
+            };
+        }
+    }
+};
+
+addRxPlugin(myPlugin);
+
+const count = await myCollection.countDocuments();
+```

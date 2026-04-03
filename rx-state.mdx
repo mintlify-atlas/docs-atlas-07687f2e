@@ -1,0 +1,162 @@
+---
+title: "RxState"
+description: "A reactive, persistent key-value store built on RxDB. Stores arbitrary JSON, syncs across browser tabs, and persists across page reloads."
+---
+
+`RxState` is a flexible state container built on top of `RxDB`. Unlike collections, it stores arbitrary JSON data without a predefined schema. State changes are persisted using the database's configured storage and are propagated across browser tabs automatically.
+
+Use `RxState` for application settings, UI state, feature flags, or any data you want to keep across page reloads without defining a collection schema.
+
+## Install the plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBStatePlugin } from 'rxdb/plugins/state';
+addRxPlugin(RxDBStatePlugin);
+```
+
+## Create a state instance
+
+Call `addState()` on a database instance. Calling `addState` multiple times with the same namespace returns the same instance — it is automatically deduplicated.
+
+```typescript
+import { createRxDatabase, addRxPlugin } from 'rxdb';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const database = await createRxDatabase({
+    name: 'heroesdb',
+    storage: getRxStorageLocalstorage()
+});
+
+// default (root) state
+const myState = await database.addState();
+
+// named state (namespaced, separate storage instance)
+const myChildState = await database.addState('myNamespace');
+```
+
+## Writing state
+
+State is written using a **modifier function**. The modifier receives the current value and returns the new value. This pattern ensures correctness when multiple JavaScript realms (browser tabs, web workers) write simultaneously — if a conflict occurs, the modifier is automatically re-run.
+
+```typescript
+// set a field to a fixed value
+await myState.set('myField', () => 0);
+
+// increment a counter
+await myState.set('myField', v => v + 1);
+
+// set to a specific value
+await myState.set('myField', () => 42);
+```
+
+Because writes are persisted to storage, `set()` is asynchronous. `await` it when you need to know the write has completed.
+
+## Reading state
+
+Access state data synchronously through `.get()` or by accessing properties directly on the state object.
+
+```typescript
+// get the entire state object
+const all = myState.get();
+
+// get a top-level field
+const val = myState.get('myField');
+const val = myState.myField;
+
+// get a nested field
+const val = myState.get('myField.childField');
+const val = myState.myField.childField;
+
+// get a nested array item
+const val = myState.get('myArrayField[0].foobar');
+const val = myState.myArrayField[0].foobar;
+```
+
+## Observing state
+
+Subscribe to state changes using RxJS observables with `.get$()` or by appending `$` to a property name.
+
+```typescript
+// observe a field
+const observable = myState.get$('myField');
+const observable = myState.myField$;
+
+// subscribe to updates
+observable.subscribe(newValue => {
+    // runs whenever myField changes, including in other browser tabs
+    updateUI(newValue);
+});
+```
+
+Subscriptions work across all JavaScript realms — when a different browser tab updates the state, your subscription fires in the current tab too.
+
+## Using signals and hooks
+
+With the double-dollar (`$$`) syntax, you can access framework-native reactivity (signals, hooks) if you registered a `reactivityFactory` when creating the database.
+
+```typescript
+import { RxReactivityFactory, createRxDatabase } from 'rxdb/plugins/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+
+const reactivityFactory: RxReactivityFactory<Signal<any>> = {
+    fromObservable(obs, initialValue) {
+        return toSignal(obs, { initialValue });
+    }
+};
+
+const database = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageLocalstorage(),
+    reactivity: reactivityFactory
+});
+
+const myState = await database.addState();
+
+// access as a signal (Angular example)
+const mySignal = myState.get$$('myField');
+const mySignal = myState.myField$$;
+```
+
+## Replication
+
+`RxState` stores its data in an internal `RxCollection`. You can use any [RxDB replication](/replication) plugin to sync state between users or devices.
+
+```typescript
+import { replicateWebRTC, getConnectionHandlerSimplePeer } from 'rxdb/plugins/replication-webrtc';
+
+const myState = await database.addState();
+
+const replicationPool = await replicateWebRTC({
+    collection: myState.collection,  // the internal collection
+    topic: 'my-state-replication-pool',
+    connectionHandlerCreator: getConnectionHandlerSimplePeer({}),
+    pull: {},
+    push: {}
+});
+```
+
+## Cleanup
+
+For performance, state changes are appended as individual operations rather than overwriting a single document. Over time this list grows and can slow down the initial state load. Add the [Cleanup plugin](https://rxdb.info/cleanup.html) to periodically merge operations into a single snapshot.
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBCleanupPlugin } from 'rxdb/plugins/cleanup';
+
+// add before creating the database
+addRxPlugin(RxDBCleanupPlugin);
+```
+
+## Performance characteristics
+
+`RxState` is optimized for correctness. It writes directly to persistent storage and handles multi-tab write conflicts automatically. This differs from in-memory state libraries that lazily flush to disk and may lose changes or produce inconsistent state across tabs.
+
+Reads are served from an in-memory cache, making read performance comparable to in-memory state libraries.
+
+To improve write throughput, create multiple `RxState` instances with different namespaces. Each namespace uses a separate internal storage instance, so writes do not contend with each other.
+
+```typescript
+const uiState = await database.addState('ui');
+const settingsState = await database.addState('settings');
+```

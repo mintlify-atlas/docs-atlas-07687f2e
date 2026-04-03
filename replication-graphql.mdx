@@ -1,0 +1,403 @@
+---
+title: "GraphQL replication"
+description: "Replicate RxDB collections with a GraphQL API using pull query builders, push mutations, and live subscriptions over WebSocket."
+---
+
+The GraphQL replication plugin provides handlers that let you use a GraphQL API as the transport layer for the [RxDB sync engine](/replication). It is a good fit when you already have a GraphQL backend that you can extend with the three required operations: a pull query, a push mutation, and a subscription for live updates.
+
+If you are starting from scratch, the [HTTP replication](/replication-http) is simpler to set up.
+
+<Note>
+  A complete working example — with both the server and the RxDB client — is available at [github.com/pubkey/rxdb/tree/master/examples/graphql](https://github.com/pubkey/rxdb/tree/master/examples/graphql).
+</Note>
+
+## Server setup
+
+The server needs three GraphQL operations:
+
+| Operation | Type | Purpose |
+|---|---|---|
+| `pullHuman` | Query | Returns documents written after a checkpoint |
+| `pushHuman` | Mutation | Accepts client writes, returns conflicts |
+| `streamHuman` | Subscription | Emits live document batches + checkpoint |
+
+### GraphQL schema
+
+```graphql
+input HumanInput {
+    id: ID!
+    name: String!
+    lastName: String!
+    updatedAt: Float!
+    deleted: Boolean!
+}
+
+type Human {
+    id: ID!
+    name: String!
+    lastName: String!
+    updatedAt: Float!
+    deleted: Boolean!
+}
+
+input Checkpoint {
+    id: String!
+    updatedAt: Float!
+}
+
+type HumanPullBulk {
+    documents: [Human]!
+    checkpoint: Checkpoint
+}
+
+type Query {
+    pullHuman(checkpoint: Checkpoint, limit: Int!): HumanPullBulk!
+}
+
+input HumanInputPushRow {
+    assumedMasterState: HumanInput
+    newDocumentState: HumanInput!
+}
+
+type Mutation {
+    # Returns conflicting master states — empty array when no conflicts
+    pushHuman(rows: [HumanInputPushRow!]): [Human]
+}
+
+input Headers {
+    AUTH_TOKEN: String!
+}
+
+type Subscription {
+    streamHuman(headers: Headers): HumanPullBulk!
+}
+```
+
+### Pull resolver
+
+The resolver sorts documents by `updatedAt` first and `id` second to guarantee a deterministic order, then filters to only return documents newer than the checkpoint:
+
+```js
+const rootValue = {
+    pullHuman: args => {
+        const minId = args.checkpoint ? args.checkpoint.id : '';
+        const minUpdatedAt = args.checkpoint ? args.checkpoint.updatedAt : 0;
+
+        const sortedDocuments = documents.sort((a, b) => {
+            if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt;
+            return a.id > b.id ? 1 : -1;
+        });
+
+        const filtered = sortedDocuments.filter(doc => {
+            if (doc.updatedAt > minUpdatedAt) return true;
+            if (doc.updatedAt === minUpdatedAt) return doc.id > minId;
+            return false;
+        });
+
+        const limited = filtered.slice(0, args.limit);
+        const lastDoc = limited[limited.length - 1];
+
+        return {
+            documents: limited,
+            checkpoint: lastDoc
+                ? { id: lastDoc.id, updatedAt: lastDoc.updatedAt }
+                : args.checkpoint
+        };
+    }
+};
+```
+
+For the push and subscription resolvers, see the [GraphQL example project](https://github.com/pubkey/rxdb/blob/master/examples/graphql/server/index.js).
+
+## Client setup
+
+### Pull query builder
+
+A pull query builder is a function that receives the last checkpoint and a batch size, and returns a GraphQL query object:
+
+```js
+const pullQueryBuilder = (checkpoint, limit) => {
+    if (!checkpoint) {
+        checkpoint = { id: '', updatedAt: 0 };
+    }
+
+    const query = `
+        query PullHuman($checkpoint: Checkpoint, $limit: Int!) {
+            pullHuman(checkpoint: $checkpoint, limit: $limit) {
+                documents {
+                    id
+                    name
+                    lastName
+                    updatedAt
+                    deleted
+                }
+                checkpoint {
+                    id
+                    updatedAt
+                }
+            }
+        }
+    `;
+
+    return {
+        query,
+        operationName: 'PullHuman',
+        variables: { checkpoint, limit }
+    };
+};
+```
+
+### Starting pull replication
+
+```js
+import { replicateGraphQL } from 'rxdb/plugins/replication-graphql';
+
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: {
+        http: 'http://example.com/graphql'
+    },
+    pull: {
+        queryBuilder: pullQueryBuilder,
+        batchSize: 50,
+        modifier: doc => doc // optional
+    },
+    headers: {
+        Authorization: 'Bearer abcde...'
+    },
+    deletedField: 'deleted',
+    live: true,
+    retryTime: 1000 * 5,
+    waitForLeadership: true,
+    autoStart: true
+});
+```
+
+### Push query builder
+
+A push query builder receives an array of change rows and returns a mutation object:
+
+```js
+const pushQueryBuilder = rows => {
+    const query = `
+        mutation PushHuman($writeRows: [HumanInputPushRow!]) {
+            pushHuman(writeRows: $writeRows) {
+                id
+                name
+                lastName
+                updatedAt
+                deleted
+            }
+        }
+    `;
+
+    return {
+        query,
+        operationName: 'PushHuman',
+        variables: { writeRows: rows }
+    };
+};
+```
+
+### Starting push replication
+
+```js
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: {
+        http: 'http://example.com/graphql'
+    },
+    push: {
+        queryBuilder: pushQueryBuilder,
+        batchSize: 5,
+        modifier: doc => doc // optional
+    },
+    headers: {
+        Authorization: 'Bearer abcde...'
+    },
+    pull: { /* ... */ }
+});
+```
+
+### Live replication with a GraphQL subscription
+
+For real-time sync, add a `streamQueryBuilder` to the pull options. The subscription uses a WebSocket URL:
+
+```js
+const pullStreamQueryBuilder = (headers) => {
+    const query = `
+        subscription OnStream($headers: Headers) {
+            streamHuman(headers: $headers) {
+                documents {
+                    id
+                    name
+                    lastName
+                    updatedAt
+                    deleted
+                }
+                checkpoint {
+                    id
+                    updatedAt
+                }
+            }
+        }
+    `;
+
+    return {
+        query,
+        variables: { headers }
+    };
+};
+
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: {
+        http: 'http://example.com/graphql',
+        ws: 'ws://example.com/subscriptions'  // WebSocket endpoint for subscriptions
+    },
+    headers: {
+        Authorization: 'Bearer abcde...'
+    },
+    push: {
+        batchSize: 100,
+        queryBuilder: pushQueryBuilder
+    },
+    pull: {
+        batchSize: 100,
+        queryBuilder: pullQueryBuilder,
+        streamQueryBuilder: pullStreamQueryBuilder,
+        // Pass headers as WebSocket connection params (default false)
+        includeWsHeaders: false,
+        // Additional graphql-ws ClientOptions
+        wsOptions: {
+            retryAttempts: 10
+        }
+    },
+    deletedField: 'deleted'
+});
+```
+
+## Handling null vs. undefined
+
+GraphQL returns `null` for optional fields that have no value, but RxDB expects `undefined`. Strip `null` values in the `pull.modifier`:
+
+```js
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: { /* ... */ },
+    pull: {
+        queryBuilder: pullQueryBuilder,
+        modifier: doc => {
+            Object.entries(doc).forEach(([k, v]) => {
+                if (v === null) delete doc[k];
+            });
+            return doc;
+        }
+    }
+});
+```
+
+## Response modifiers
+
+### pull.responseModifier
+
+Use this when the endpoint does not return a checkpoint and you need to derive it from the documents:
+
+```ts
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: { /* ... */ },
+    pull: {
+        queryBuilder: pullQueryBuilder,
+        responseModifier: async (plainResponse, origin, requestCheckpoint) => {
+            const docs = plainResponse;
+            return {
+                documents: docs,
+                checkpoint: docs.length === 0
+                    ? requestCheckpoint
+                    : {
+                        name: docs[docs.length - 1].name,
+                        updatedAt: docs[docs.length - 1].updatedAt
+                    }
+            };
+        }
+    }
+});
+```
+
+### push.responseModifier
+
+Use this when the push mutation returns more than just the conflict array:
+
+```graphql
+type PushResponse {
+    conflicts: [Human]
+    conflictMessages: [String]
+}
+
+type Mutation {
+    pushHuman(rows: [HumanInputPushRow!]): PushResponse!
+}
+```
+
+```ts
+const replicationState = replicateGraphQL({
+    collection: myRxCollection,
+    url: { /* ... */ },
+    push: {
+        queryBuilder: pushQueryBuilder,
+        responseModifier: async plainResponse => {
+            return plainResponse.conflicts;
+        }
+    },
+    pull: { /* ... */ }
+});
+```
+
+## RxGraphQLReplicationState API
+
+`replicateGraphQL()` returns an `RxGraphQLReplicationState` that extends [RxReplicationState](/replication#rxreplicationstate-api) with two additional methods:
+
+### setHeaders()
+
+Update request headers while the replication is running — useful when authentication tokens rotate:
+
+```js
+replicationState.setHeaders({
+    Authorization: 'Bearer new-token...'
+});
+```
+
+### setCredentials()
+
+Control how cookies and credentials are sent. Pass `'include'` to send credentials to cross-origin endpoints:
+
+```js
+replicationState.setCredentials('include');
+```
+
+Or set it at creation time:
+
+```js
+replicateGraphQL({
+    collection: myRxCollection,
+    credentials: 'include',
+    /* ... */
+});
+```
+
+## Helper functions
+
+RxDB provides code-generation helpers that build query builders and GraphQL schemas directly from an `RxJsonSchema`:
+
+- `graphQLSchemaFromRxSchema()`
+- `pullQueryBuilderFromRxSchema()`
+- `pullStreamBuilderFromRxSchema()`
+- `pushQueryBuilderFromRxSchema()`
+
+See the [GraphQL example](https://github.com/pubkey/rxdb/tree/master/examples/graphql) for usage details.
+
+## Related pages
+
+- [Replication overview](/replication) — sync engine fundamentals
+- [HTTP replication](/replication-http) — simpler alternative without GraphQL

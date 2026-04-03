@@ -1,0 +1,290 @@
+---
+title: RxDatabase
+description: The root object that holds your collections and manages storage, encryption, and cross-tab event sharing.
+keywords: ['rxdb', 'database', 'createRxDatabase', 'storage', 'multiInstance', 'encryption']
+---
+
+An `RxDatabase` holds all your [collections](/rx-collection), handles change event distribution, and connects to a storage backend. You create one instance per application and access collections directly from it.
+
+## Creating a database
+
+Use the async `createRxDatabase()` function from `rxdb/plugins/core`.
+
+```typescript
+import { createRxDatabase } from 'rxdb/plugins/core';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+  name: 'heroesdb',
+  storage: getRxStorageLocalstorage(),
+  password: 'myPassword',       // optional — required for encrypted fields
+  multiInstance: true,          // optional — default: true
+  eventReduce: true,            // optional — default: false
+  cleanupPolicy: {}             // optional — custom cleanup policy
+});
+```
+
+### Options
+
+<ParamField path="name" type="string" required>
+  A unique string that identifies the database. Two databases with the same name and storage share data and events. Some storage implementations also use this as the filesystem folder name.
+</ParamField>
+
+<ParamField path="storage" type="RxStorage" required>
+  The storage backend. RxDB is storage-agnostic — use different implementations for different runtimes and performance requirements.
+
+  ```typescript
+  // Browser: LocalStorage
+  import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+  const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageLocalstorage()
+  });
+
+  // Node.js: MongoDB
+  import { getRxStorageMongoDB } from 'rxdb/plugins/storage-mongodb';
+  const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageMongoDB({
+      connection: 'mongodb://localhost:27017'
+    })
+  });
+  ```
+
+  See the full [list of RxStorage implementations](/rx-storage).
+</ParamField>
+
+<ParamField path="password" type="string">
+  Required when using encrypted fields. Must be at least 12 characters. See [encryption](/encryption).
+</ParamField>
+
+<ParamField path="multiInstance" type="boolean" default="true">
+  When `true`, multiple database instances with the same name share change events (for example, across browser tabs). Set to `false` for single-instance runtimes like Node.js processes or React Native apps to reduce startup overhead.
+</ParamField>
+
+<ParamField path="eventReduce" type="boolean" default="true">
+  Enables the [EventReduce algorithm](https://github.com/pubkey/event-reduce), which optimizes observed queries by computing updated results from change events rather than re-running the full query. Enabled by default — only disable this for debugging.
+</ParamField>
+
+<ParamField path="ignoreDuplicate" type="boolean" default="false">
+  Suppresses the error thrown when two instances with the same name and storage are created. This option is only allowed in dev-mode; passing it in production will throw an error. Use it in tests or storybook environments where multiple module reloads can recreate the database.
+
+  ```javascript
+  const db1 = await createRxDatabase({
+    name: 'heroesdb',
+    storage: getRxStorageLocalstorage(),
+    ignoreDuplicate: true
+  });
+  const db2 = await createRxDatabase({
+    name: 'heroesdb',
+    storage: getRxStorageLocalstorage(),
+    ignoreDuplicate: true // no error thrown
+  });
+  ```
+</ParamField>
+
+<ParamField path="closeDuplicates" type="boolean" default="false">
+  Closes any existing instances that share the same storage and name before creating the new one.
+
+  ```javascript
+  const db1 = await createRxDatabase({ name: 'heroesdb', storage, closeDuplicates: true });
+  const db2 = await createRxDatabase({ name: 'heroesdb', storage, closeDuplicates: true });
+  // db1 is now closed
+  ```
+</ParamField>
+
+<ParamField path="hashFunction" type="(input: string | ArrayBuffer | Blob) => Promise<string>">
+  Override the default SHA-256 hash function. Useful when `crypto.subtle` is unavailable (for example, on non-HTTPS origins).
+
+  ```typescript
+  import { sha256 } from 'ohash';
+  import { blobToBase64String } from 'rxdb';
+
+  async function myHashFunction(input: string | ArrayBuffer | Blob) {
+    if (typeof Blob !== 'undefined' && input instanceof Blob) {
+      input = await blobToBase64String(input);
+    } else if (input instanceof ArrayBuffer) {
+      input = new TextDecoder().decode(new Uint8Array(input));
+    }
+    return sha256(input);
+  }
+
+  const db = await createRxDatabase({
+    name: 'mydb',
+    storage,
+    hashFunction: myHashFunction
+  });
+  ```
+
+  <Note>
+    If you see `TypeError: Cannot read properties of undefined (reading 'digest')`, your page is not served over `localhost` or `https`, which blocks `crypto.subtle.digest` in most browsers.
+  </Note>
+</ParamField>
+
+## Adding collections
+
+Use `addCollections()` to register one or more [collections](/rx-collection). You must call this every time you create the database — the JavaScript instances are not persisted, but your stored data is.
+
+```typescript
+const collections = await db.addCollections({
+  heroes: {
+    schema: myHeroSchema
+  },
+  items: {
+    schema: myItemSchema
+  }
+});
+
+// Access via the database object directly
+const heroCollection = db.heroes;
+```
+
+## Methods
+
+### database.$
+
+Returns an RxJS `Observable` that emits every write change event on the database.
+
+```javascript
+db.$.subscribe(changeEvent => console.dir(changeEvent));
+```
+
+### database.collections$
+
+Emits when a collection is added or removed from this database instance. Does not emit across browser tabs.
+
+```javascript
+const sub = db.collections$.subscribe(event => console.dir(event));
+
+await db.addCollections({ heroes: { schema: mySchema } });
+// -> event emitted
+
+sub.unsubscribe();
+```
+
+### database.close()
+
+Frees memory and stops all observers and replications. Does not delete stored data. Returns a `Promise`.
+
+```javascript
+await db.close();
+```
+
+### database.remove()
+
+Wipes all stored data. Use this to free disk space or reset application state.
+
+```javascript
+await db.remove();
+```
+
+To remove data without creating a database instance first, use `removeRxDatabase()`:
+
+```javascript
+import { removeRxDatabase } from 'rxdb';
+await removeRxDatabase('mydatabasename', storage);
+```
+
+<Warning>
+  `removeRxDatabase()` only removes persisted storage data. It does not clear the in-memory cache of any open `RxDatabase` instances.
+</Warning>
+
+### database.requestIdlePromise()
+
+Returns a `Promise` that resolves when the database is idle. Use this for background cleanup or low-priority tasks.
+
+```javascript
+db.requestIdlePromise().then(() => {
+  myCollection.customCleanupFunction();
+});
+
+// With a timeout (resolves when idle OR after 1000ms)
+db.requestIdlePromise(1000).then(() => {
+  myCollection.customCleanupFunction();
+});
+```
+
+### database.waitForLeadership()
+
+Returns a `Promise` that resolves when this database instance is elected as the [leader](/leader-election). Useful in multi-tab setups when only one tab should run background tasks.
+
+```javascript
+await db.waitForLeadership();
+// This tab is now the leader
+runBackgroundSync();
+```
+
+### database.exportJSON() / database.importJSON()
+
+Export and import all collection data as JSON. Requires the `json-dump` plugin.
+
+```javascript
+import { addRxPlugin } from 'rxdb';
+import { RxDBJsonDumpPlugin } from 'rxdb/plugins/json-dump';
+addRxPlugin(RxDBJsonDumpPlugin);
+
+// Export
+const json = await db.exportJSON();
+
+// Import into an empty database
+await emptyDb.importJSON(json);
+```
+
+### isRxDatabase()
+
+Returns `true` if the given object is an `RxDatabase` instance.
+
+```javascript
+import { isRxDatabase } from 'rxdb';
+const is = isRxDatabase(myObj); // true or false
+```
+
+## Multi-instance (multi-tab) behavior
+
+When `multiInstance: true`, RxDB uses a broadcast channel to share change events between all instances with the same name and storage. This keeps multiple browser tabs in sync without polling.
+
+```typescript
+// Tab A
+const dbA = await createRxDatabase({ name: 'mydb', storage, multiInstance: true });
+await dbA.addCollections({ heroes: { schema } });
+await dbA.heroes.insert({ id: 'hero1', name: 'Alice' });
+
+// Tab B — receives the change event automatically
+const dbB = await createRxDatabase({ name: 'mydb', storage, multiInstance: true });
+await dbB.addCollections({ heroes: { schema } });
+dbB.heroes.$.subscribe(event => console.log('Change in Tab B:', event));
+```
+
+<Tip>
+  Set `multiInstance: false` in single-process environments (Node.js, React Native, single-window Electron) to skip instance coordination and improve startup time.
+</Tip>
+
+## Encryption
+
+To use encrypted fields, pass a `password` when creating the database and mark fields as encrypted in the [schema](/rx-schema).
+
+```typescript
+const db = await createRxDatabase({
+  name: 'secretdb',
+  storage: getRxStorageLocalstorage(),
+  password: 'at-least-12-chars'
+});
+
+await db.addCollections({
+  secrets: {
+    schema: {
+      version: 0,
+      primaryKey: 'id',
+      type: 'object',
+      properties: {
+        id: { type: 'string', maxLength: 100 },
+        sensitiveData: { type: 'string' }
+      },
+      required: ['id'],
+      encrypted: ['sensitiveData']
+    }
+  }
+});
+```
+
+See the [encryption documentation](/encryption) for full details including supported encryption plugins.

@@ -1,0 +1,341 @@
+---
+title: RxQuery
+description: Fetch, observe, and mutate documents using MongoDB-style Mango queries with sort, limit, skip, and reactive observables.
+keywords: ['rxdb', 'query', 'find', 'findOne', 'count', 'mango', 'selector', 'observable', 'sort', 'limit']
+---
+
+`RxQuery` is the main interface for fetching documents from a [collection](/rx-collection). Queries use a [Mango Query Syntax](https://github.com/cloudant/mango) compatible with MongoDB selectors. Results can be fetched once with `exec()` or observed reactively with `$`.
+
+RxDB caches query results and uses the [EventReduce algorithm](https://github.com/pubkey/event-reduce) to update cached results from change events — avoiding full re-execution of frequently-used queries.
+
+## Creating queries
+
+Queries are created by calling `find()`, `findOne()`, or `count()` on a collection. Queries are immutable — chained methods return new query objects.
+
+### find()
+
+Returns an array of matching documents.
+
+```javascript
+const query = myCollection.find({
+  selector: {
+    age: { $gt: 18 }
+  }
+});
+
+const docs = await query.exec();
+```
+
+### findOne()
+
+Returns a single `RxDocument` or `null`.
+
+```javascript
+// By selector
+const query = myCollection.findOne({
+  selector: { name: 'alice' }
+});
+
+// By primary key (shorthand)
+const query = myCollection.findOne('alice');
+
+// Find with sort — returns the youngest person
+const query = myCollection.findOne({
+  selector: {},
+  sort: [{ age: 'asc' }]
+});
+```
+
+### count()
+
+Returns the number of matching documents without fetching document data. More efficient than `find()` when you only need a count.
+
+```javascript
+const query = myCollection.count({
+  selector: {
+    age: { $gt: 18 }
+  }
+  // 'limit' and 'skip' cannot be used with count()
+});
+
+const total = await query.exec(); // number
+```
+
+<Warning>
+  Count queries require the selector to fully match a schema index. Selectors using operators like `$regex` that cannot be mapped to an index range will throw. If you need a non-indexed count, use `find()` and read the array length, or set `allowSlowCount: true` on the database.
+</Warning>
+
+## Executing queries
+
+### exec()
+
+Returns a `Promise` that resolves with the query result.
+
+```javascript
+const results = await myCollection.find().exec();
+// [RxDocument, RxDocument, ...]
+```
+
+On `findOne()` queries, pass `true` to throw when no document is found instead of returning `null`:
+
+```typescript
+// Returns RxDocument | null — requires null check
+const doc = await myCollection.findOne('alice').exec();
+
+// Returns RxDocument — throws if not found
+const doc = await myCollection.findOne('alice').exec(true);
+```
+
+### $ observable
+
+A `BehaviorSubject` that always holds the current result set. Emits immediately on subscription and again whenever matching documents change.
+
+```javascript
+const query = myCollection.find({ selector: { age: { $gt: 18 } } });
+
+const sub = query.$.subscribe(results => {
+  console.log('Result count:', results.length);
+});
+// -> logs immediately with current results
+
+await myCollection.insert({ id: 'new', age: 25, name: 'Bob' });
+// -> logs again with updated results
+
+sub.unsubscribe();
+```
+
+This is ideal for binding database state to UI components.
+
+## Query selectors
+
+RxDB supports the following Mango query operators:
+
+<CodeGroup>
+
+```javascript Comparison
+myCollection.find({
+  selector: {
+    age: { $eq: 30 },       // equals
+    score: { $ne: 0 },      // not equals
+    level: { $gt: 5 },      // greater than
+    level: { $gte: 5 },     // greater than or equal
+    price: { $lt: 100 },    // less than
+    price: { $lte: 100 },   // less than or equal
+    tag: { $in: ['a', 'b'] },      // value in array
+    tag: { $nin: ['c', 'd'] }      // value not in array
+  }
+});
+```
+
+```javascript Logical
+myCollection.find({
+  selector: {
+    // OR: name is 'foo' OR name field doesn't exist
+    $or: [
+      { name: { $eq: 'foo' } },
+      { name: { $exists: false } }
+    ]
+  }
+});
+```
+
+```javascript Regex
+// Pattern match — note: use $regex string, not RegExp instance
+myCollection.find({
+  selector: {
+    name: { $regex: '.*foo.*' }
+  }
+});
+
+// Case-insensitive with $options
+myCollection.find({
+  selector: {
+    name: { $regex: '^alice$', $options: 'i' }
+  }
+});
+```
+
+```javascript Existence
+myCollection.find({
+  selector: {
+    nickname: { $exists: true }   // field must be present
+  }
+});
+```
+
+</CodeGroup>
+
+<Note>
+  Use a `$regex` string rather than a `RegExp` instance. `RegExp` objects are not JSON-serializable and are mutable, which can cause undefined behavior after the query is parsed.
+</Note>
+
+## Sorting results
+
+Pass a `sort` array in the query object. Each element is an object with one field and either `'asc'` or `'desc'`.
+
+```javascript
+const docs = await myCollection.find({
+  selector: { active: true },
+  sort: [
+    { lastName: 'asc' },
+    { firstName: 'asc' }
+  ]
+}).exec();
+```
+
+<Note>
+  RxDB always appends the primary key as the final sort criterion to guarantee a deterministic result order. You do not need to add it yourself.
+</Note>
+
+## Limiting and skipping results
+
+```javascript
+const docs = await myCollection.find({
+  selector: {},
+  sort: [{ age: 'asc' }],
+  limit: 10,  // return at most 10 documents
+  skip: 20    // skip the first 20 matches
+}).exec();
+```
+
+## Specifying an index
+
+By default, the storage's query planner picks an index. Override it when you know a more selective index exists:
+
+```typescript
+const query = myCollection.findOne({
+  selector: {
+    age: { $gt: 18 },
+    gender: { $eq: 'm' }
+  },
+  /**
+   * 50% of documents are 'male' but only 20% are under 18.
+   * Filtering by gender first is less selective,
+   * so we force the ['gender', 'age'] index to match the planner's
+   * likely suboptimal choice.
+   */
+  index: ['gender', 'age']
+});
+```
+
+## Bulk operations on query results
+
+### update() / patch() / modify()
+
+Run a write operation on every document in the result set. `update()` requires the `update` plugin.
+
+```javascript
+import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+addRxPlugin(RxDBUpdatePlugin);
+
+const query = myCollection.find({ selector: { age: { $gt: 18 } } });
+
+// update() — MongoDB update syntax
+await query.update({
+  $inc: { age: 1 }
+});
+
+// patch() — overwrite specific fields
+await query.patch({ active: false });
+
+// modify() — function-based update
+await query.modify(data => {
+  data.age = data.age + 1;
+  return data;
+});
+```
+
+Incremental variants are also available: `incrementalPatch()` and `incrementalModify()`.
+
+### remove() / incrementalRemove()
+
+Delete all documents matching the query.
+
+```javascript
+const query = myCollection.find({ selector: { age: { $lt: 18 } } });
+const removedDocs = await query.remove();
+```
+
+On `findOne()` queries, pass `true` to throw when no document matches:
+
+```typescript
+// Returns null if no match
+const removed = await myCollection.findOne('foobar').remove();
+
+// Throws if no match; return type is always RxDocument
+const removed = await myCollection.findOne('foobar').remove(true);
+```
+
+## doesDocumentDataMatch()
+
+Test whether a plain data object would match the query's selector. Useful for client-side pre-filtering.
+
+```javascript
+const query = myCollection.find({ selector: { age: { $gt: 18 } } });
+
+query.doesDocumentDataMatch({ id: 'test', age: 19 }); // true
+query.doesDocumentDataMatch({ id: 'test', age: 17 }); // false
+```
+
+## Query Builder plugin
+
+Add the `query-builder` plugin for a chainable fluent API.
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBQueryBuilderPlugin } from 'rxdb/plugins/query-builder';
+addRxPlugin(RxDBQueryBuilderPlugin);
+
+const docs = await myCollection
+  .find()
+  .where('age').gt(18)
+  .where('active').eq(true)
+  .sort('lastName')
+  .limit(10)
+  .exec();
+```
+
+## Queries are immutable
+
+Every chained method returns a new `RxQuery` object. The original is unchanged.
+
+```javascript
+const base = myCollection.find().where('age').gt(18);
+
+// This creates a new query — base is not modified
+base.sort('name');
+const results = await base.exec();
+// results are NOT sorted by name
+
+// Use the returned value
+const sorted = base.sort('name');
+const sortedResults = await sorted.exec();
+// sortedResults ARE sorted by name
+```
+
+## Query caching
+
+RxDB caches `RxQuery` instances. Two calls with identical selectors, sort, limit, and skip parameters return the same object. This allows [EventReduce](https://github.com/pubkey/event-reduce) to update observed query results efficiently from change events rather than re-running queries against storage.
+
+## allowSlowCount
+
+Set `allowSlowCount: true` when creating the database to allow count queries that cannot use a specific index. By default these throw an error.
+
+```typescript
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage,
+  allowSlowCount: true  // default: false
+});
+```
+
+This is primarily useful when the storage runs in a separate context (such as a Web Worker) and you want to avoid transferring full document data to count results.
+
+### isRxQuery()
+
+Returns `true` if the given object is an `RxQuery` instance.
+
+```javascript
+import { isRxQuery } from 'rxdb';
+const is = isRxQuery(myObj);
+```

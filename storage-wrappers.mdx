@@ -1,0 +1,601 @@
+---
+title: "Storage wrappers"
+description: "Layer schema validation, encryption, key compression, worker offloading, and remote access on top of any RxDB storage."
+keywords: ["storage wrapper", "encryption", "validation", "key compression", "worker storage", "remote storage", "rxdb wrappers"]
+---
+
+Storage wrappers modify the behavior of any base storage by intercepting reads and writes. Each wrapper accepts a `storage` parameter and returns a new storage object. You can compose multiple wrappers to apply several behaviors at once.
+
+```ts
+// Example: validation + compression + encryption + IndexedDB
+const storage = wrappedValidateAjvStorage({
+    storage: wrappedKeyCompressionStorage({
+        storage: wrappedKeyEncryptionCryptoJsStorage({
+            storage: getRxStorageIndexedDB()
+        })
+    })
+});
+```
+
+The order of wrappers matters — see the [composing wrappers](#composing-multiple-wrappers) section for guidance.
+
+---
+
+## Schema validation
+
+Validation wrappers check that all documents written to the storage match the collection's JSON schema. They are wrappers around any other `RxStorage`, so you can place them at any layer in the wrapper stack.
+
+<Warning>
+  Schema validation is CPU-intensive and increases bundle size. Always use it in development. For production, only validate user-provided data where schema violations are a real risk.
+</Warning>
+
+### validate-ajv
+
+Uses [ajv](https://github.com/epoberezkin/ajv) for validation. Ajv is fast and fully JSON Schema compliant, but uses `eval()` internally. This may conflict with strict `Content-Security-Policy` headers that disallow `unsafe-eval`.
+
+```ts
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const storage = wrappedValidateAjvStorage({
+    storage: getRxStorageLocalstorage()
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage
+});
+```
+
+#### Adding custom formats (ajv)
+
+Register custom formats before creating any database:
+
+```ts
+import { getAjv } from 'rxdb/plugins/validate-ajv';
+
+const ajv = getAjv();
+ajv.addFormat('email', {
+    type: 'string',
+    validate: (v) => v.includes('@')
+});
+```
+
+### validate-z-schema
+
+Uses [z-schema](https://github.com/zaggino/z-schema) for validation. It does not use `eval()`, making it safe for environments with strict CSP headers. It is slightly slower than ajv and produces a larger bundle.
+
+```ts
+import { wrappedValidateZSchemaStorage } from 'rxdb/plugins/validate-z-schema';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const storage = wrappedValidateZSchemaStorage({
+    storage: getRxStorageLocalstorage()
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage
+});
+```
+
+#### Adding custom formats (z-schema)
+
+```ts
+import { ZSchemaClass } from 'rxdb/plugins/validate-z-schema';
+
+ZSchemaClass.registerFormat('email', (v: string) => v.includes('@'));
+```
+
+### Build size comparison
+
+| Validator | IndexedDB storage (minified + gzip) | Memory storage |
+|---|---|---|
+| None | 73,103 B | 39,976 B |
+| ajv | 106,135 B | 72,773 B |
+| z-schema | 125,186 B | 91,882 B |
+
+---
+
+## Encryption
+
+Encryption wrappers encrypt document fields before they are written to the underlying storage and decrypt them on read. Encryption is transparent to application code — you query and access documents exactly as you would without encryption.
+
+Two implementations are available:
+
+| Plugin | Algorithm | Speed | CSP-safe | Requires |
+|---|---|---|---|---|
+| `encryption-crypto-js` | AES (crypto-js) | Baseline | Yes | `rxdb` (free) |
+| `encryption-web-crypto` | AES-CTR/CBC/GCM (Web Crypto API) | ~10x faster | Yes | `rxdb-premium` |
+
+### encryption-crypto-js (free)
+
+```ts
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const storage = wrappedKeyEncryptionCryptoJsStorage({
+    storage: getRxStorageLocalstorage()
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage,
+    password: 'mySecretPassword'
+});
+```
+
+### encryption-web-crypto (premium)
+
+Uses the native browser [Web Crypto API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Crypto_API). Document inserts are approximately 10x faster than the crypto-js plugin and the bundle size is smaller.
+
+```ts
+import {
+    wrappedKeyEncryptionWebCryptoStorage,
+    createPassword
+} from 'rxdb-premium/plugins/encryption-web-crypto';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const storage = wrappedKeyEncryptionWebCryptoStorage({
+    storage: getRxStorageIndexedDB()
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage,
+    password: {
+        algorithm: 'AES-CTR', // 'AES-CTR' | 'AES-CBC' | 'AES-GCM'
+        password: 'myRandomPasswordWithMin8Length'
+    }
+});
+```
+
+### Marking fields as encrypted in the schema
+
+Add field names to the `encrypted` array in your collection schema:
+
+```ts
+const schema = {
+    version: 0,
+    primaryKey: 'id',
+    type: 'object',
+    properties: {
+        id: { type: 'string', maxLength: 100 },
+        secret: { type: 'string' }
+    },
+    required: ['id'],
+    encrypted: ['secret'] // this field will be encrypted at rest
+};
+```
+
+### Encrypted attachments
+
+Set `encrypted: true` in the `attachments` property of the schema to encrypt attachment data:
+
+```ts
+const schema = {
+    version: 0,
+    type: 'object',
+    properties: { /* ... */ },
+    attachments: {
+        encrypted: true
+    }
+};
+```
+
+### Encryption inside workers
+
+When using encryption with the [Worker](#worker) or [SharedWorker](#sharedworker) storage, run the encryption wrapper inside the worker. The password is passed through automatically when you call `createRxDatabase` on the main thread — you do not need to set it in the worker.
+
+When wrapping OPFS with encryption inside a worker, set `usesRxDatabaseInWorker: true` on the OPFS storage. Without this, OPFS returns raw JSON strings as a performance optimization, which the encryption wrapper cannot process:
+
+```ts
+// worker.js
+import { getRxStorageOPFS } from 'rxdb-premium/plugins/storage-opfs';
+import { wrappedKeyEncryptionWebCryptoStorage } from 'rxdb-premium/plugins/encryption-web-crypto';
+
+const storage = wrappedKeyEncryptionWebCryptoStorage({
+    storage: getRxStorageOPFS({
+        usesRxDatabaseInWorker: true
+    })
+});
+```
+
+<Note>
+  Encrypted fields cannot be used in query selectors. RxDB does not expose encrypted data for direct querying. To filter on encrypted fields, use the [memory-mapped storage](/storage-wrappers#memory-mapped) to hold a decrypted in-memory copy while encrypting the persistent layer.
+</Note>
+
+---
+
+## Key compression
+
+The key compression wrapper compresses property names before storing documents. It uses the [jsonschema-key-compression](https://github.com/pubkey/jsonschema-key-compression) library to replace long property names with short codes derived from the JSON schema. This typically saves 20–40% of disk space. Compression and decompression are transparent — you access document properties by their original names.
+
+### Usage
+
+```ts
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const storage = wrappedKeyCompressionStorage({
+    storage: getRxStorageLocalstorage()
+});
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage
+});
+```
+
+### Enabling compression per collection
+
+Set `keyCompression: true` in the collection schema:
+
+```ts
+const schema = {
+    keyCompression: true, // enable key compression for this collection
+    version: 0,
+    primaryKey: 'id',
+    type: 'object',
+    properties: {
+        id: {
+            type: 'string',
+            maxLength: 100
+        },
+        firstName: { type: 'string' },
+        lastName: { type: 'string' },
+        emailAddress: { type: 'string' }
+        // long property names like 'emailAddress' get compressed to short codes
+    }
+};
+
+await db.addCollections({
+    contacts: { schema }
+});
+```
+
+---
+
+## Worker
+
+The Worker storage (premium) runs any other `RxStorage` inside a [WebWorker](https://developer.mozilla.org/en-US/docs/Web/API/Worker) (browsers) or a [Worker Thread](https://nodejs.org/api/worker_threads.html) (Node.js). This moves CPU-intensive storage operations off the main thread, which keeps the UI responsive during heavy queries or bulk writes.
+
+<Note>
+  For browser apps with multiple tabs, use [SharedWorker](#sharedworker) instead to create one shared worker instance across all tabs.
+</Note>
+
+### Worker file
+
+Create a `worker.ts` file that exposes your storage:
+
+```ts
+// worker.ts
+import { exposeWorkerRxStorage } from 'rxdb-premium/plugins/storage-worker';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+exposeWorkerRxStorage({
+    storage: getRxStorageIndexedDB()
+});
+```
+
+Bundle this file as a self-contained JavaScript file so it can be loaded by the browser or Node.js worker runtime.
+
+### Main process
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageWorker } from 'rxdb-premium/plugins/storage-worker';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageWorker({
+        workerInput: 'path/to/worker.js',
+        workerOptions: {
+            type: 'module',
+            credentials: 'omit'
+        }
+    })
+});
+```
+
+### Pre-built worker files
+
+RxDB Premium ships pre-built worker files in `node_modules/rxdb-premium/dist/workers/`. Copy the one you need to your web server's public directory:
+
+```ts
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageWorker({
+        workerInput: '/indexeddb.worker.js'
+    })
+});
+```
+
+### Dynamic worker with Angular or Vite
+
+```ts
+const storage = getRxStorageWorker({
+    workerInput: () => new Worker(new URL('./my-custom.worker', import.meta.url))
+});
+```
+
+### Reusing one worker across multiple databases
+
+```ts
+// Create the storage once and reuse it
+const workerStorage = getRxStorageWorker({
+    workerInput: 'path/to/worker.js'
+});
+
+const dbOne = await createRxDatabase({ name: 'db-one', storage: workerStorage });
+const dbTwo = await createRxDatabase({ name: 'db-two', storage: workerStorage });
+```
+
+---
+
+## SharedWorker
+
+The SharedWorker storage (premium) is like the Worker storage, but the worker is created exactly once and shared across all browser tabs from the same origin. This reduces duplicate connections and allows the storage to optimize for a single active connection.
+
+### Worker file
+
+Any worker file created for the [Worker storage](#worker) also works as a SharedWorker — `exposeWorkerRxStorage` detects the execution context automatically.
+
+```ts
+// shared-worker.ts
+import { exposeWorkerRxStorage } from 'rxdb-premium/plugins/storage-worker';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+exposeWorkerRxStorage({
+    storage: getRxStorageIndexedDB()
+});
+```
+
+### Main process
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageSharedWorker } from 'rxdb-premium/plugins/storage-worker';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getRxStorageSharedWorker({
+        workerInput: 'path/to/shared-worker.js',
+        workerOptions: {
+            type: 'module',
+            credentials: 'omit',
+            extendedLifetime: true
+        }
+    })
+});
+```
+
+### Replication inside the shared worker
+
+For the best performance, run [replication](https://rxdb.info/replication.html) inside the shared worker rather than on the main thread. Open a separate `RxDatabase` inside the worker and start the replication there:
+
+```ts
+// shared-worker.ts
+import { exposeWorkerRxStorage } from 'rxdb-premium/plugins/storage-worker';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+import { createRxDatabase, addRxPlugin } from 'rxdb';
+import { RxDBReplicationGraphQLPlugin } from 'rxdb/plugins/replication-graphql';
+
+addRxPlugin(RxDBReplicationGraphQLPlugin);
+
+const baseStorage = getRxStorageIndexedDB();
+
+exposeWorkerRxStorage({ storage: baseStorage });
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: baseStorage
+});
+
+await db.addCollections({
+    humans: { /* schema */ }
+});
+
+db.humans.syncGraphQL({ /* options */ });
+```
+
+<Warning>
+  Never run replication on both the main thread and inside the worker for the same database. Pick one location and keep it there.
+</Warning>
+
+### Limitations
+
+- The SharedWorker API is [not available in some mobile browsers](https://caniuse.com/sharedworkers).
+
+---
+
+## Memory-mapped
+
+The memory-mapped storage (premium) wraps any persistent storage and creates an in-memory copy of all data on startup. Reads and writes operate on the in-memory copy. Changes are persisted to the underlying storage in the background.
+
+**Trade-offs:**
+- Reads and writes are fast because they operate on in-memory data.
+- Initial page load may be slower on the first open when the dataset is large, because all data must be loaded into memory.
+- Suitable only when the full dataset fits in memory. For datasets above ~10,000 documents, test carefully.
+- Does not support [attachments](https://rxdb.info/rx-attachment.html).
+
+### Usage
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+import { getMemoryMappedRxStorage } from 'rxdb-premium/plugins/storage-memory-mapped';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    storage: getMemoryMappedRxStorage({
+        storage: getRxStorageIndexedDB()
+    })
+});
+```
+
+### Await write persistence
+
+By default, write operations return as soon as the in-memory write completes. To wait until the write is also persisted to disk:
+
+```ts
+const storage = getMemoryMappedRxStorage({
+    awaitWritePersistence: true,
+    storage: getRxStorageIndexedDB()
+});
+```
+
+### Encrypted persistent layer
+
+You can encrypt data on disk while still querying the unencrypted in-memory state. Wrap the persistent storage with encryption, not the memory-mapped storage itself:
+
+```ts
+import { getMemoryMappedRxStorage } from 'rxdb-premium/plugins/storage-memory-mapped';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+import { wrappedKeyEncryptionWebCryptoStorage } from 'rxdb-premium/plugins/encryption-web-crypto';
+
+const storage = getMemoryMappedRxStorage({
+    storage: wrappedKeyEncryptionWebCryptoStorage({
+        storage: getRxStorageIndexedDB()
+    })
+});
+```
+
+### Multi-tab support
+
+The memory-mapped storage cannot be used in multiple browser tabs simultaneously. Use the [SharedWorker storage](#sharedworker) to run a single memory-mapped instance shared across all tabs.
+
+---
+
+## Remote storage
+
+The Remote storage lets you communicate with an `RxStorage` instance running on a separate JavaScript process or host over an asynchronous message channel. It is used internally by the Worker and Electron plugins.
+
+### Usage over a custom message channel
+
+```ts
+// client.js
+import { getRxStorageRemote } from 'rxdb/plugins/storage-remote';
+import { Subject } from 'rxjs';
+
+const storage = getRxStorageRemote({
+    identifier: 'my-id',
+    mode: 'storage',
+    messageChannelCreator: () => Promise.resolve({
+        messages$: new Subject(),
+        send(msg) {
+            // forward message to the remote side
+        }
+    })
+});
+
+const db = await createRxDatabase({ storage });
+```
+
+```ts
+// remote.js
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+import { exposeRxStorageRemote } from 'rxdb/plugins/storage-remote';
+import { Subject } from 'rxjs';
+
+exposeRxStorageRemote({
+    storage: getRxStorageLocalstorage(),
+    messages$: new Subject(),
+    send(msg) {
+        // forward response back to client
+    }
+});
+```
+
+### Usage over WebSocket
+
+For microservice setups where one service needs to access another service's database without replicating the full state:
+
+```ts
+// server.js
+import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
+import { startRxStorageRemoteWebsocketServer } from 'rxdb/plugins/storage-remote-websocket';
+
+const server = await startRxStorageRemoteWebsocketServer({
+    port: 8080,
+    storage: getRxStorageMemory()
+});
+```
+
+```ts
+// client.js
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageRemoteWebsocket } from 'rxdb/plugins/storage-remote-websocket';
+
+const db = await createRxDatabase({
+    storage: getRxStorageRemoteWebsocket({
+        url: 'ws://example.com:8080'
+    })
+});
+```
+
+---
+
+## Composing multiple wrappers
+
+Wrappers are applied from the inside out. The innermost wrapper is applied first, and the outermost wrapper is the one passed to `createRxDatabase`.
+
+### Recommended order
+
+1. **Outermost: validation** — errors show human-readable field names before compression renames them.
+2. **Key compression** — compresses field names before encryption.
+3. **Encryption** — encrypts compressed data (more efficient than encrypting uncompressed data).
+4. **Innermost: base storage** — the actual storage engine.
+
+```ts
+import { createRxDatabase } from 'rxdb';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    password: 'mySecretPassword',
+    storage: wrappedValidateAjvStorage({
+        storage: wrappedKeyCompressionStorage({
+            storage: wrappedKeyEncryptionCryptoJsStorage({
+                storage: getRxStorageIndexedDB()
+            })
+        })
+    })
+});
+```
+
+### Worker + encryption + OPFS
+
+Run all heavy work inside a worker and apply encryption to OPFS inside the worker:
+
+```ts
+// worker.js
+import { getRxStorageOPFS } from 'rxdb-premium/plugins/storage-opfs';
+import { wrappedKeyEncryptionWebCryptoStorage } from 'rxdb-premium/plugins/encryption-web-crypto';
+import { exposeWorkerRxStorage } from 'rxdb-premium/plugins/storage-worker';
+
+exposeWorkerRxStorage({
+    storage: wrappedKeyEncryptionWebCryptoStorage({
+        storage: getRxStorageOPFS({
+            usesRxDatabaseInWorker: true
+        })
+    })
+});
+```
+
+```ts
+// main.js
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageWorker } from 'rxdb-premium/plugins/storage-worker';
+
+const db = await createRxDatabase({
+    name: 'mydb',
+    password: 'mySecretPassword',
+    storage: getRxStorageWorker({
+        workerInput: 'path/to/worker.js'
+    })
+});
+```

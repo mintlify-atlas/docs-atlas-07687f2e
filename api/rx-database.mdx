@@ -1,0 +1,458 @@
+---
+title: 'RxDatabase'
+description: 'API reference for createRxDatabase and the RxDatabase instance — the top-level object that holds all collections and coordinates change events.'
+keywords: ['rxdb', 'rxdatabase', 'createRxDatabase', 'database', 'api']
+---
+
+An `RxDatabase` is the root object that holds your [RxCollections](/api/rx-collection) and coordinates change events across storage instances. You create one with `createRxDatabase()` and access collections through it.
+
+## createRxDatabase()
+
+```typescript
+function createRxDatabase<Collections>(
+  options: RxDatabaseCreator
+): Promise<RxDatabase<Collections>>
+```
+
+Creates and returns an `RxDatabase` instance. The function is asynchronous because it must set up the internal storage and write a token document.
+
+```typescript
+import { createRxDatabase } from 'rxdb/plugins/core';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+const db = await createRxDatabase({
+  name: 'heroesdb',
+  storage: getRxStorageLocalstorage(),
+  password: 'myPassword',
+  multiInstance: true,
+  eventReduce: true
+});
+```
+
+### Parameters
+
+<ParamField body="name" type="string" required>
+  Unique name for the database. Two databases with the same name and storage share data and synchronize events between instances.
+</ParamField>
+
+<ParamField body="storage" type="RxStorage" required>
+  The storage engine RxDB writes to. Choose based on your runtime environment.
+
+  ```typescript
+  // Browser — LocalStorage
+  import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+  storage: getRxStorageLocalstorage()
+
+  // Node.js — MongoDB
+  import { getRxStorageMongoDB } from 'rxdb/plugins/storage-mongodb';
+  storage: getRxStorageMongoDB({
+    connection: 'mongodb://localhost:27017'
+  })
+  ```
+</ParamField>
+
+<ParamField body="password" type="string">
+  Password used to encrypt fields marked as `encrypted` in collection schemas. Must be at least 12 characters. Required only when using encryption.
+</ParamField>
+
+<ParamField body="multiInstance" type="boolean" default="true">
+  When `true`, multiple instances of the same database share change events through a `BroadcastChannel`. Set to `false` for single-instance runtimes (Node.js server, single Electron window, React Native) to reduce startup overhead.
+</ParamField>
+
+<ParamField body="eventReduce" type="boolean" default="true">
+  Enables the [EventReduce algorithm](https://github.com/pubkey/event-reduce) to optimize observed queries. Set to `true` for better performance.
+</ParamField>
+
+<ParamField body="ignoreDuplicate" type="boolean" default="false">
+  Suppresses the duplicate-database error. Allowed only in dev-mode. Do not use in production — multiple instances of the same database reduce performance.
+</ParamField>
+
+<ParamField body="closeDuplicates" type="boolean" default="false">
+  Closes any existing open instances with the same name and storage before creating the new one.
+
+  ```typescript
+  const db1 = await createRxDatabase({ name: 'mydb', storage, closeDuplicates: true });
+  const db2 = await createRxDatabase({ name: 'mydb', storage, closeDuplicates: true });
+  // db1 is now closed
+  ```
+</ParamField>
+
+<ParamField body="cleanupPolicy" type="Partial<RxCleanupPolicy>">
+  Custom cleanup policy that controls when deleted documents are purged from storage. See the [cleanup plugin](https://rxdb.info/cleanup.html) for the full policy shape.
+</ParamField>
+
+<ParamField body="allowSlowCount" type="boolean" default="false">
+  Allows `count()` queries that cannot be fully resolved by an index. These queries scan all matching documents, which is slower. Only recommended when the storage runs remotely (e.g., in a WebWorker) and you want to avoid transferring document data.
+</ParamField>
+
+<ParamField body="hashFunction" type="(input: string | ArrayBuffer | Blob) => Promise<string>">
+  Override the default SHA-256 hash function. Useful when `crypto.subtle` is unavailable (for example outside of `localhost` or HTTPS).
+
+  ```typescript
+  import { sha256 } from 'ohash';
+  import { blobToBase64String } from 'rxdb';
+
+  async function myHashFunction(input: string | ArrayBuffer | Blob) {
+    if (input instanceof Blob) {
+      input = await blobToBase64String(input);
+    } else if (input instanceof ArrayBuffer) {
+      input = new TextDecoder().decode(new Uint8Array(input));
+    }
+    return sha256(input);
+  }
+
+  const db = await createRxDatabase({ hashFunction: myHashFunction, /* ... */ });
+  ```
+</ParamField>
+
+<ParamField body="localDocuments" type="boolean" default="false">
+  Enable local document support on the database instance, enabling `db.insertLocal()`, `db.upsertLocal()`, and `db.getLocal()`.
+</ParamField>
+
+<ParamField body="reactivity" type="RxReactivityFactory">
+  A custom reactivity factory that turns observables into framework signals (Vue `ref()`, Angular signals, etc.). Values accessed via `$$` suffix getters use this factory.
+</ParamField>
+
+### Return value
+
+<ResponseField name="db" type="Promise<RxDatabase>">
+  A promise that resolves to the `RxDatabase` instance.
+</ResponseField>
+
+---
+
+## db.addCollections()
+
+```typescript
+db.addCollections<CreatedCollections>(
+  schemas: { [key in keyof CreatedCollections]: RxCollectionCreator }
+): Promise<{ [key in keyof CreatedCollections]: RxCollection }>
+```
+
+Creates one or more collections on the database in a single transaction. Creating multiple collections at once is faster than sequential calls.
+
+```typescript
+const { heroes, weapons } = await db.addCollections({
+  heroes: {
+    schema: heroSchema,
+    methods: { shout() { return this.name + '!!'; } },
+    statics: {},
+    migrationStrategies: {}
+  },
+  weapons: {
+    schema: weaponSchema
+  }
+});
+```
+
+### Parameters
+
+<ParamField body="schemas" type="object" required>
+  A map of collection names to collection creator objects.
+
+  <Expandable title="RxCollectionCreator properties">
+    <ParamField body="schema" type="RxJsonSchema" required>
+      The JSON schema describing the documents in this collection.
+    </ParamField>
+    <ParamField body="methods" type="object">
+      Instance methods added to every `RxDocument` in the collection.
+    </ParamField>
+    <ParamField body="statics" type="object">
+      Static methods added to the collection instance itself.
+    </ParamField>
+    <ParamField body="attachments" type="object">
+      ORM methods added to attachment instances.
+    </ParamField>
+    <ParamField body="migrationStrategies" type="object">
+      Functions that migrate documents when the schema version increases.
+    </ParamField>
+    <ParamField body="autoMigrate" type="boolean" default="true">
+      Run migration automatically on collection creation when the schema version is greater than 0.
+    </ParamField>
+    <ParamField body="conflictHandler" type="function">
+      Custom conflict resolution function. Defaults to the last-write-wins handler.
+    </ParamField>
+    <ParamField body="cacheReplacementPolicy" type="function">
+      Custom policy controlling when query results are evicted from the in-memory cache.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="collections" type="Promise<object>">
+  A promise that resolves to a map of collection name to `RxCollection` instance. The collections are also set as properties on the database object.
+</ResponseField>
+
+---
+
+## db.$
+
+```typescript
+get $(): Observable<RxChangeEvent<any>>
+```
+
+An RxJS `Observable` that emits every write event across all collections in the database. Each emission is an `RxChangeEvent` describing what changed, in which collection, and the document data before and after.
+
+```typescript
+const sub = db.$.subscribe(changeEvent => {
+  console.log(changeEvent.operation);  // 'INSERT' | 'UPDATE' | 'DELETE'
+  console.log(changeEvent.documentId);
+  console.log(changeEvent.documentData);
+});
+
+// Stop watching
+sub.unsubscribe();
+```
+
+---
+
+## db.collections$
+
+```typescript
+get collections$(): Observable<RxCollectionEvent>
+```
+
+Emits an event whenever a collection JavaScript instance is added to or removed from this database. Does not emit across browser tabs.
+
+```typescript
+db.collections$.subscribe(event => {
+  console.log(event.type);        // 'ADDED' | 'CLOSED'
+  console.log(event.collection.name);
+});
+
+await db.addCollections({ heroes: { schema: heroSchema } });
+// -> emits { type: 'ADDED', collection: heroesCollection }
+```
+
+---
+
+## db.collections
+
+```typescript
+collections: CollectionsOfDatabase
+```
+
+A map of all currently open collections keyed by collection name. Collections are also accessible directly as database properties.
+
+```typescript
+const heroes = db.collections.heroes;
+// Equivalent shorthand:
+const heroes2 = db.heroes;
+```
+
+---
+
+## db.name
+
+```typescript
+readonly name: string
+```
+
+The name passed to `createRxDatabase()`.
+
+```typescript
+console.log(db.name); // 'heroesdb'
+```
+
+---
+
+## db.storage
+
+```typescript
+readonly storage: RxStorage
+```
+
+The `RxStorage` implementation passed to `createRxDatabase()`.
+
+```typescript
+console.log(db.storage.name); // e.g. 'localstorage'
+```
+
+---
+
+## db.isLeader()
+
+```typescript
+isLeader(): boolean
+```
+
+Returns `true` if this database instance is currently the elected leader across all tabs or processes sharing the same database name. Requires the [leader-election plugin](/leader-election).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBLeaderElectionPlugin } from 'rxdb/plugins/leader-election';
+addRxPlugin(RxDBLeaderElectionPlugin);
+
+if (db.isLeader()) {
+  console.log('This instance is the leader');
+}
+```
+
+---
+
+## db.waitForLeadership()
+
+```typescript
+waitForLeadership(): Promise<boolean>
+```
+
+Returns a promise that resolves when this database instance is elected leader across all tabs or processes with the same name. Requires the [leader-election plugin](https://rxdb.info/leader-election.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBLeaderElectionPlugin } from 'rxdb/plugins/leader-election';
+addRxPlugin(RxDBLeaderElectionPlugin);
+
+await db.waitForLeadership();
+console.log('This tab is the leader');
+```
+
+---
+
+## db.exportJSON()
+
+```typescript
+exportJSON(collections?: string[]): Promise<RxDumpDatabase<Collections>>
+```
+
+Exports all documents from every collection (or a subset) into a JSON-serializable object. Requires the [json-dump plugin](https://rxdb.info/rx-database.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBJsonDumpPlugin } from 'rxdb/plugins/json-dump';
+addRxPlugin(RxDBJsonDumpPlugin);
+
+const dump = await db.exportJSON();
+```
+
+### Parameters
+
+<ParamField body="collections" type="string[]">
+  Optional array of collection names to include. Exports all collections when omitted.
+</ParamField>
+
+### Return value
+
+<ResponseField name="dump" type="Promise<RxDumpDatabase>">
+  A promise resolving to an object with `name`, `instanceToken`, `passwordHash`, and a `collections` array containing the exported document data.
+</ResponseField>
+
+---
+
+## db.importJSON()
+
+```typescript
+importJSON(exportedJSON: RxDumpDatabaseAny<Collections>): Promise<void>
+```
+
+Imports documents from a previously exported JSON dump. Requires the [json-dump plugin](https://rxdb.info/rx-database.html). The target database must have the same collections as the export.
+
+```typescript
+const dump = await sourceDb.exportJSON();
+await targetDb.importJSON(dump);
+```
+
+### Parameters
+
+<ParamField body="exportedJSON" type="RxDumpDatabaseAny" required>
+  The dump object returned by `exportJSON()`.
+</ParamField>
+
+---
+
+## db.requestIdlePromise()
+
+```typescript
+requestIdlePromise(timeout?: number): Promise<void>
+```
+
+Returns a promise that resolves when the database has no pending write operations. Useful for scheduling non-critical work like cleanup without blocking more important writes.
+
+```typescript
+await db.requestIdlePromise();
+// Safe to run background work here
+
+// With a timeout (ms) — resolves when idle OR after the timeout
+await db.requestIdlePromise(1000);
+```
+
+---
+
+## db.close()
+
+```typescript
+close(): Promise<boolean>
+```
+
+Closes all collections and internal storage instances and releases memory. The data on disk is preserved. Create a new database with the same name to access the data again.
+
+```typescript
+await db.close();
+```
+
+<Note>
+  `RxDatabase` implements the [explicit resource management](https://github.com/tc39/proposal-explicit-resource-management) protocol. You can use `await using db = await createRxDatabase(...)` in environments that support it.
+</Note>
+
+### Return value
+
+<ResponseField name="result" type="Promise<boolean>">
+  Resolves to `true` when the database was closed successfully.
+</ResponseField>
+
+---
+
+## db.remove()
+
+```typescript
+remove(): Promise<string[]>
+```
+
+Closes the database and deletes all stored data including all collections. Use this to free disk space or reset application state.
+
+```typescript
+await db.remove();
+```
+
+### Return value
+
+<ResponseField name="removedCollections" type="Promise<string[]>">
+  Resolves to an array of the names of all removed collections.
+</ResponseField>
+
+---
+
+## removeRxDatabase()
+
+```typescript
+function removeRxDatabase(
+  databaseName: string,
+  storage: RxStorage,
+  multiInstance?: boolean,
+  password?: string
+): Promise<string[]>
+```
+
+Deletes the stored data for a database without creating an `RxDatabase` instance first. This does not clear the cache of any existing open instances.
+
+```typescript
+import { removeRxDatabase } from 'rxdb';
+
+await removeRxDatabase('heroesdb', getRxStorageLocalstorage());
+```
+
+---
+
+## isRxDatabase()
+
+```typescript
+function isRxDatabase(obj: any): boolean
+```
+
+Returns `true` when the argument is an `RxDatabase` instance.
+
+```typescript
+import { isRxDatabase } from 'rxdb';
+console.log(isRxDatabase(db)); // true
+```

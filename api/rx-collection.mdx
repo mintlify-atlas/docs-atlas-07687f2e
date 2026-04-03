@@ -1,0 +1,591 @@
+---
+title: 'RxCollection'
+description: 'API reference for RxCollection — the object that stores documents of a single type and exposes insert, query, and change stream operations.'
+keywords: ['rxdb', 'rxcollection', 'insert', 'find', 'upsert', 'api']
+---
+
+An `RxCollection` stores documents that all share the same [schema](/api/rx-schema). You get a collection by calling [`db.addCollections()`](/api/rx-database#db-addcollections). Collections are also accessible as direct properties of the database object (`db.heroes`).
+
+## collection.insert()
+
+```typescript
+collection.insert(
+  doc: RxDocumentType | RxDocument
+): Promise<RxDocument<RxDocumentType>>
+```
+
+Inserts a single document. The schema is validated and encrypted fields are processed automatically. Throws if a document with the same primary key already exists.
+
+```typescript
+const doc = await myCollection.insert({
+  id: 'hero1',
+  name: 'Alice',
+  age: 30
+});
+console.log(doc.id); // 'hero1'
+```
+
+### Parameters
+
+<ParamField body="doc" type="object" required>
+  Plain JSON object matching the collection schema. The primary key field must be set unless it is a composite key.
+</ParamField>
+
+### Return value
+
+<ResponseField name="document" type="Promise<RxDocument>">
+  The newly inserted document as an `RxDocument` instance.
+</ResponseField>
+
+---
+
+## collection.insertIfNotExists()
+
+```typescript
+collection.insertIfNotExists(
+  doc: RxDocumentType | RxDocument
+): Promise<RxDocument<RxDocumentType>>
+```
+
+Inserts the document if no document with the same primary key exists. Returns the existing document instead of throwing when there is a conflict.
+
+```typescript
+const doc = await myCollection.insertIfNotExists({
+  id: 'hero1',
+  name: 'Alice'
+});
+```
+
+---
+
+## collection.bulkInsert()
+
+```typescript
+collection.bulkInsert(
+  docs: RxDocumentType[]
+): Promise<{
+  success: RxDocument<RxDocumentType>[];
+  error: RxStorageWriteError<RxDocumentType>[];
+}>
+```
+
+Inserts multiple documents in a single storage transaction. Significantly faster than repeated `insert()` calls for large sets of documents.
+
+```typescript
+const result = await myCollection.bulkInsert([
+  { id: 'hero1', name: 'Alice' },
+  { id: 'hero2', name: 'Bob' }
+]);
+
+console.log(result.success.length); // 2
+console.log(result.error.length);   // 0
+```
+
+<Note>
+  `bulkInsert` does not throw on validation errors or conflicts. Check the `error` array in the returned object. Errors on one document do not prevent other documents from being inserted.
+</Note>
+
+### Parameters
+
+<ParamField body="docs" type="object[]" required>
+  Array of plain JSON objects matching the collection schema. All primary key values must be unique within the array.
+</ParamField>
+
+### Return value
+
+<ResponseField name="result" type="Promise<object>">
+  <Expandable title="properties">
+    <ResponseField name="success" type="RxDocument[]">
+      Documents that were successfully inserted.
+    </ResponseField>
+    <ResponseField name="error" type="RxStorageWriteError[]">
+      Write errors for documents that were not inserted.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## collection.upsert()
+
+```typescript
+collection.upsert(
+  doc: Partial<RxDocumentType>,
+  options?: UpsertOptions
+): Promise<RxDocument<RxDocumentType>>
+```
+
+Inserts the document if no document with its primary key exists, otherwise overwrites the existing document. When overwriting, inline attachments are **merged** with existing attachments by default.
+
+```typescript
+const doc = await myCollection.upsert({
+  id: 'hero1',
+  name: 'Alice',
+  age: 31
+});
+
+// Replace all existing attachments instead of merging
+const doc2 = await myCollection.upsert(data, {
+  deleteExistingAttachments: true
+});
+```
+
+### Parameters
+
+<ParamField body="doc" type="object" required>
+  Document data. Must include the primary key.
+</ParamField>
+
+<ParamField body="options" type="UpsertOptions">
+  <Expandable title="properties">
+    <ParamField body="deleteExistingAttachments" type="boolean" default="false">
+      When `true`, replaces existing attachments instead of merging with new ones.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="document" type="Promise<RxDocument>">
+  The new or updated document.
+</ResponseField>
+
+---
+
+## collection.bulkUpsert()
+
+```typescript
+collection.bulkUpsert(
+  docs: Partial<RxDocumentType>[],
+  options?: UpsertOptions
+): Promise<{
+  success: RxDocument<RxDocumentType>[];
+  error: RxStorageWriteError<RxDocumentType>[];
+}>
+```
+
+Upserts multiple documents at once. More efficient than repeated `upsert()` calls.
+
+```typescript
+const result = await myCollection.bulkUpsert([
+  { id: 'hero1', name: 'Alice', age: 31 },
+  { id: 'hero2', name: 'Bob',   age: 25 }
+]);
+
+console.log(result.success.length); // 2
+```
+
+### Parameters
+
+<ParamField body="docs" type="object[]" required>
+  Array of document data objects. Each must include the primary key.
+</ParamField>
+
+<ParamField body="options" type="UpsertOptions">
+  Same options as `upsert()`.
+</ParamField>
+
+### Return value
+
+<ResponseField name="result" type="Promise<object>">
+  <Expandable title="properties">
+    <ResponseField name="success" type="RxDocument[]">
+      Documents that were successfully upserted.
+    </ResponseField>
+    <ResponseField name="error" type="RxStorageWriteError[]">
+      Write errors for documents that could not be upserted.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## collection.incrementalUpsert()
+
+```typescript
+collection.incrementalUpsert(
+  doc: Partial<RxDocumentType>,
+  options?: UpsertOptions
+): Promise<RxDocument<RxDocumentType>>
+```
+
+Like `upsert()`, but serializes concurrent writes to the same document to prevent `409 CONFLICT` errors when multiple upserts target the same primary key.
+
+```typescript
+// These parallel calls do not throw
+myCollection.incrementalUpsert({ id: 'hero1', name: 'Alice' });
+myCollection.incrementalUpsert({ id: 'hero1', name: 'Alice' });
+await myCollection.incrementalUpsert({ id: 'hero1', name: 'Alice' });
+```
+
+---
+
+## collection.find()
+
+```typescript
+collection.find(
+  queryObj?: MangoQuery<RxDocumentType>
+): RxQuery<RxDocumentType, RxDocument<RxDocumentType>[]>
+```
+
+Creates a query that returns an array of matching documents. Returns an `RxQuery` object — call `.exec()` to get results once or subscribe to `.$` for live updates.
+
+```typescript
+// Find all documents
+const docs = await myCollection.find().exec();
+
+// Find with a selector
+const adults = await myCollection.find({
+  selector: { age: { $gt: 18 } },
+  sort: [{ age: 'asc' }],
+  limit: 10
+}).exec();
+```
+
+### Parameters
+
+<ParamField body="queryObj" type="MangoQuery">
+  Optional Mango query object.
+  <Expandable title="properties">
+    <ParamField body="selector" type="object">
+      MongoDB-style selector. Supports `$eq`, `$gt`, `$gte`, `$lt`, `$lte`, `$in`, `$nin`, `$ne`, `$exists`, `$regex`, `$and`, `$or`, `$not`. See [RxQuery](/api/rx-query) for operator details.
+    </ParamField>
+    <ParamField body="sort" type="object[]">
+      Array of sort descriptors, e.g. `[{ age: 'asc' }]`.
+    </ParamField>
+    <ParamField body="limit" type="number">
+      Maximum number of documents to return.
+    </ParamField>
+    <ParamField body="skip" type="number">
+      Number of documents to skip.
+    </ParamField>
+    <ParamField body="index" type="string[]">
+      Force a specific index, e.g. `['age', 'name']`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Return value
+
+<ResponseField name="query" type="RxQuery">
+  An `RxQuery` instance. Call `.exec()` for a one-time result or subscribe to `.$` for reactive updates.
+</ResponseField>
+
+---
+
+## collection.findOne()
+
+```typescript
+collection.findOne(
+  queryObj?: MangoQueryNoLimit<RxDocumentType> | string
+): RxQuery<RxDocumentType, RxDocument<RxDocumentType> | null>
+```
+
+Creates a query that returns a single document or `null`. Pass a string to look up by primary key directly.
+
+```typescript
+// By primary key
+const doc = await myCollection.findOne('hero1').exec();
+
+// By selector
+const alice = await myCollection.findOne({
+  selector: { name: 'Alice' }
+}).exec();
+
+// Throw if not found (also narrows TypeScript type to RxDocument)
+const doc = await myCollection.findOne('hero1').exec(true);
+```
+
+### Parameters
+
+<ParamField body="queryObj" type="MangoQueryNoLimit | string">
+  A Mango query object (without `limit`) or a primary key string.
+</ParamField>
+
+### Return value
+
+<ResponseField name="query" type="RxQuery">
+  An `RxQuery` whose result is `RxDocument | null`.
+</ResponseField>
+
+---
+
+## collection.findByIds()
+
+```typescript
+collection.findByIds(
+  ids: string[]
+): RxQuery<RxDocumentType, Map<string, RxDocument<RxDocumentType>>>
+```
+
+Fetches multiple documents by their primary keys in one operation. Faster than multiple `findOne()` calls or a `find()` with a large `$or` selector because it uses the document cache and a direct key lookup.
+
+```typescript
+const docsMap = await myCollection.findByIds(['hero1', 'hero2']).exec();
+
+const alice = docsMap.get('hero1');
+```
+
+<Note>
+  Documents that do not exist or are deleted are not included in the returned `Map`. The Map does not guarantee order matching the input array.
+</Note>
+
+### Parameters
+
+<ParamField body="ids" type="string[]" required>
+  Array of primary key values.
+</ParamField>
+
+### Return value
+
+<ResponseField name="query" type="RxQuery">
+  An `RxQuery` whose result is a `Map<string, RxDocument>`.
+</ResponseField>
+
+---
+
+## collection.count()
+
+```typescript
+collection.count(
+  queryObj?: MangoQuerySelectorAndIndex<RxDocumentType>
+): RxQuery<RxDocumentType, number>
+```
+
+Returns a query that resolves to the number of matching documents. More efficient than fetching full documents when you only need a count, because the storage can often satisfy it from an index without reading document data.
+
+```typescript
+const query = myCollection.count({
+  selector: { age: { $gt: 18 } }
+});
+
+// One-time count
+const n = await query.exec(); // number
+
+// Reactive count
+query.$.subscribe(count => console.log('Count:', count));
+```
+
+<Warning>
+  `count()` requires the selector to be fully resolvable by an index. Selectors that require scanning document data (e.g., using `$regex`) will throw. Use a normal `find()` and check `.length` for those cases. Set `allowSlowCount: true` on the database to override this restriction.
+</Warning>
+
+### Parameters
+
+<ParamField body="queryObj" type="MangoQuerySelectorAndIndex">
+  Optional selector and optional `index` hint. `limit` and `skip` are not allowed on count queries.
+</ParamField>
+
+### Return value
+
+<ResponseField name="query" type="RxQuery<number>">
+  An `RxQuery` whose result is a `number`.
+</ResponseField>
+
+---
+
+## collection.bulkRemove()
+
+```typescript
+collection.bulkRemove(
+  idsOrDocs: string[] | RxDocument<RxDocumentType>[]
+): Promise<{
+  success: RxDocument<RxDocumentType>[];
+  error: RxStorageWriteError<RxDocumentType>[];
+}>
+```
+
+Removes multiple documents in a single storage operation. You can pass primary key strings or `RxDocument` instances directly (passing instances avoids an extra lookup).
+
+```typescript
+// By primary key
+const result = await myCollection.bulkRemove(['hero1', 'hero2']);
+
+// By RxDocument instances
+const result2 = await myCollection.bulkRemove([doc1, doc2]);
+
+console.log(result.success.length); // 2
+```
+
+### Parameters
+
+<ParamField body="idsOrDocs" type="string[] | RxDocument[]" required>
+  Array of primary key strings or `RxDocument` instances.
+</ParamField>
+
+### Return value
+
+<ResponseField name="result" type="Promise<object>">
+  <Expandable title="properties">
+    <ResponseField name="success" type="RxDocument[]">
+      Documents that were successfully removed.
+    </ResponseField>
+    <ResponseField name="error" type="RxStorageWriteError[]">
+      Write errors for documents that could not be removed.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## collection.$
+
+```typescript
+get $(): Observable<RxChangeEvent<RxDocumentType>>
+```
+
+An RxJS `Observable` that emits every change event for documents in this collection, across all operation types (insert, update, delete).
+
+```typescript
+const sub = myCollection.$.subscribe(changeEvent => {
+  console.log(changeEvent.operation); // 'INSERT' | 'UPDATE' | 'DELETE'
+  console.log(changeEvent.documentId);
+});
+sub.unsubscribe();
+```
+
+---
+
+## collection.insert$
+
+```typescript
+get insert$(): Observable<RxChangeEventInsert<RxDocumentType>>
+```
+
+Filtered observable that emits only insert events.
+
+```typescript
+myCollection.insert$.subscribe(event => {
+  console.log('New document:', event.documentData);
+});
+```
+
+---
+
+## collection.update$
+
+```typescript
+get update$(): Observable<RxChangeEventUpdate<RxDocumentType>>
+```
+
+Filtered observable that emits only update events.
+
+```typescript
+myCollection.update$.subscribe(event => {
+  console.log('Updated:', event.documentId);
+});
+```
+
+---
+
+## collection.remove$
+
+```typescript
+get remove$(): Observable<RxChangeEventDelete<RxDocumentType>>
+```
+
+Filtered observable that emits only delete events.
+
+```typescript
+myCollection.remove$.subscribe(event => {
+  console.log('Removed:', event.documentId);
+});
+```
+
+---
+
+## collection.addPipeline()
+
+```typescript
+collection.addPipeline(
+  options: RxPipelineOptions<RxDocumentType>
+): Promise<RxPipeline<RxDocumentType>>
+```
+
+Attaches a pipeline to the collection. Pipelines process new documents as they are written and push the results into a target collection. Requires the [pipeline plugin](https://rxdb.info/rx-pipeline.html).
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBPipelinePlugin } from 'rxdb/plugins/pipeline';
+addRxPlugin(RxDBPipelinePlugin);
+
+const pipeline = await sourceCollection.addPipeline({
+  identifier: 'my-pipeline',
+  destination: destinationCollection,
+  handler: async (docs) => {
+    await destinationCollection.bulkUpsert(
+      docs.map(doc => ({ id: doc.id, processed: true }))
+    );
+  }
+});
+```
+
+---
+
+## collection.addHook()
+
+```typescript
+collection.addHook(
+  when: 'pre' | 'post',
+  key: 'insert' | 'save' | 'remove' | 'create',
+  fun: Function,
+  parallel?: boolean
+): void
+```
+
+Registers a lifecycle hook that runs before or after a write operation.
+
+```typescript
+// Run before every insert
+myCollection.addHook('pre', 'insert', (docData) => {
+  docData.createdAt = Date.now();
+});
+
+// Run after every save (update)
+myCollection.addHook('post', 'save', (docData, rxDocument) => {
+  console.log('Saved:', rxDocument.primary);
+});
+```
+
+---
+
+## collection.remove()
+
+```typescript
+collection.remove(): Promise<void>
+```
+
+Removes all documents and the schema registration for this collection. The collection can be re-created with `db.addCollections()`.
+
+```typescript
+await myCollection.remove();
+```
+
+---
+
+## collection.close()
+
+```typescript
+collection.close(): Promise<boolean>
+```
+
+Closes the collection's storage instance and removes it from the database. Data is preserved on disk. Re-add the collection with `db.addCollections()` to access it again.
+
+```typescript
+await myCollection.close();
+```
+
+---
+
+## isRxCollection()
+
+```typescript
+function isRxCollection(obj: any): boolean
+```
+
+Returns `true` when the argument is an `RxCollection` instance.
+
+```typescript
+import { isRxCollection } from 'rxdb';
+console.log(isRxCollection(myCollection)); // true
+```

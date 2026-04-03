@@ -1,0 +1,387 @@
+---
+title: 'RxSchema'
+description: 'API reference for the RxDB schema format — how to define document structure, primary keys, indexes, encryption, and attachments.'
+keywords: ['rxdb', 'rxschema', 'schema', 'json schema', 'primaryKey', 'indexes', 'encrypted', 'api']
+---
+
+RxDB uses a [JSON Schema](https://json-schema.org/) based format to define the structure of documents in a collection. The schema controls validation, primary key selection, index creation, encryption, key compression, and TypeScript type inference.
+
+A schema is a plain JavaScript object passed to `db.addCollections()`. RxDB validates it at collection creation time and throws descriptive errors for common mistakes.
+
+## Full example
+
+```typescript
+const heroSchema = {
+  title: 'hero schema',
+  version: 0,
+  description: 'Describes a simple hero',
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id: {
+      type: 'string',
+      maxLength: 100        // required on the primaryKey field
+    },
+    name: {
+      type: 'string',
+      maxLength: 100,       // required on indexed string fields
+      final: true           // cannot be changed after insert
+    },
+    age: {
+      type: 'number',
+      minimum: 0,
+      maximum: 150,
+      multipleOf: 1
+    },
+    active: {
+      type: 'boolean'
+    },
+    secret: {
+      type: 'string'        // this field will be encrypted
+    },
+    tags: {
+      type: 'array',
+      items: {
+        type: 'string'
+      },
+      maxItems: 10
+    },
+    address: {
+      type: 'object',
+      properties: {
+        city: { type: 'string' },
+        zip:  { type: 'string' }
+      }
+    }
+  },
+  required: ['id', 'name', 'active'],
+  indexes: [
+    'name',                 // simple index
+    ['active', 'name']      // compound index
+  ],
+  encrypted: ['secret'],
+  attachments: {
+    encrypted: true
+  },
+  keyCompression: true
+};
+
+await db.addCollections({ heroes: { schema: heroSchema } });
+```
+
+---
+
+## Required top-level fields
+
+<ParamField body="version" type="number" required>
+  Schema version, starting at `0`. Increment by 1 whenever you change the schema structure. Versions above `0` require `migrationStrategies` in the collection creator.
+
+  ```typescript
+  version: 0
+  ```
+</ParamField>
+
+<ParamField body="primaryKey" type="string | CompositePrimaryKey" required>
+  The field name used as the unique identifier for documents, or a composite key configuration object.
+
+  **Simple primary key** — the field must be `type: 'string'` with `maxLength` set:
+
+  ```typescript
+  primaryKey: 'id',
+  properties: {
+    id: { type: 'string', maxLength: 100 }
+  }
+  ```
+
+  **Composite primary key** — combines multiple fields into a single stored string:
+
+  ```typescript
+  primaryKey: {
+    key: 'id',           // field where the composed key is stored
+    fields: ['firstName', 'lastName'],
+    separator: '|'       // string placed between field values
+  },
+  properties: {
+    id:        { type: 'string', maxLength: 200 },
+    firstName: { type: 'string' },
+    lastName:  { type: 'string' }
+  }
+  ```
+
+  With a composite key you do not set the `id` field manually — RxDB computes it:
+
+  ```typescript
+  await myCollection.insert({ firstName: 'Alice', lastName: 'Smith' });
+  // stored id: 'Alice|Smith'
+  ```
+</ParamField>
+
+<ParamField body="type" type="string" required>
+  Must be `'object'` for document schemas.
+
+  ```typescript
+  type: 'object'
+  ```
+</ParamField>
+
+<ParamField body="properties" type="object" required>
+  A map of field names to JSON Schema property definitions. All top-level field names must be known — RxDB sets `additionalProperties: false` automatically.
+
+  ```typescript
+  properties: {
+    id:   { type: 'string', maxLength: 100 },
+    name: { type: 'string' },
+    age:  { type: 'number' }
+  }
+  ```
+</ParamField>
+
+---
+
+## Optional top-level fields
+
+<ParamField body="required" type="string[]">
+  Array of field names that must be present on every document. The primary key field is always effectively required.
+
+  ```typescript
+  required: ['id', 'name']
+  ```
+</ParamField>
+
+<ParamField body="indexes" type="(string | string[])[]">
+  Secondary indexes to create. A string creates a single-field index; a string array creates a compound index. RxDB appends the primary key to every index automatically.
+
+  ```typescript
+  indexes: [
+    'age',                // single-field index on 'age'
+    ['active', 'age']     // compound index — active, then age
+  ]
+  ```
+
+  **Constraints on indexed fields:**
+
+  | Field type | Required attributes |
+  |---|---|
+  | `string` | `maxLength` |
+  | `number` | `minimum`, `maximum`, `multipleOf` |
+  | `integer` | `minimum`, `maximum` |
+  | `boolean` | Field must be in `required` array |
+</ParamField>
+
+<ParamField body="encrypted" type="string[]">
+  Array of field names whose values are stored encrypted. The database must be created with a `password` option. The field values are transparent when accessed through `RxDocument` — decryption is automatic.
+
+  ```typescript
+  encrypted: ['secret', 'apiKey']
+  ```
+</ParamField>
+
+<ParamField body="attachments" type="object">
+  Enables binary attachment support on the collection. Requires the [attachments plugin](https://rxdb.info/rx-attachment.html).
+
+  ```typescript
+  attachments: {
+    encrypted: true  // encrypt attachment data at rest
+  }
+  ```
+</ParamField>
+
+<ParamField body="keyCompression" type="boolean" default="false">
+  When `true`, RxDB shortens field names before writing to storage to reduce storage size. Requires the [key-compression plugin](https://rxdb.info/key-compression.html). Transparent to your application code.
+
+  ```typescript
+  keyCompression: true
+  ```
+</ParamField>
+
+<ParamField body="title" type="string">
+  Human-readable title for the schema. Not used internally.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Human-readable description. Not used internally.
+</ParamField>
+
+---
+
+## Property types
+
+Each entry in `properties` follows JSON Schema conventions.
+
+### string
+
+```typescript
+name: {
+  type: 'string',
+  maxLength: 100,   // required when used as primaryKey or in an index
+  minLength: 1,     // optional
+  pattern: '^[a-z]+$',  // optional regex pattern for validation
+  format: 'date-time'   // optional format for date strings
+}
+```
+
+<Tip>
+  To store dates, use `type: 'string'` with `format: 'date-time'` and convert with `Date.toISOString()`. Date-time strings are sortable and can be used as indexes.
+</Tip>
+
+### number and integer
+
+```typescript
+age: {
+  type: 'number',   // or 'integer' for whole numbers
+  minimum: 0,
+  maximum: 150,
+  multipleOf: 0.01  // required for 'number' fields used in an index
+}
+```
+
+### boolean
+
+```typescript
+active: {
+  type: 'boolean'
+  // Must be in 'required' when used in an index
+}
+```
+
+### object
+
+```typescript
+address: {
+  type: 'object',
+  properties: {
+    city: { type: 'string' },
+    zip:  { type: 'string' }
+  }
+}
+```
+
+Sub-objects can have arbitrary structure. Top-level fields of the document must be declared in `properties` but nested fields inside an `object`-type property can be omitted from the sub-schema to allow arbitrary data.
+
+### array
+
+```typescript
+tags: {
+  type: 'array',
+  items: { type: 'string' },
+  maxItems: 20,
+  uniqueItems: true
+}
+```
+
+---
+
+## Field modifiers
+
+<ParamField body="final" type="boolean">
+  When `true`, the field cannot be modified after insertion. Final fields are always treated as required. They cannot be observed because they never change.
+
+  ```typescript
+  birthYear: {
+    type: 'number',
+    final: true,
+    minimum: 1900,
+    maximum: 2100
+  }
+  ```
+</ParamField>
+
+<ParamField body="default" type="any">
+  Default value applied to first-level fields when a document is inserted without that field set. Only supported for top-level properties.
+
+  ```typescript
+  score: {
+    type: 'number',
+    default: 0
+  }
+  ```
+</ParamField>
+
+<ParamField body="ref" type="string">
+  Name of another collection that this field references. Enables `doc.populate('fieldName')` and the `doc.fieldName_` shorthand to follow relations.
+
+  ```typescript
+  teamId: {
+    type: 'string',
+    ref: 'teams',
+    maxLength: 100
+  }
+  ```
+</ParamField>
+
+---
+
+## TypeScript integration
+
+Use `toTypedRxJsonSchema()` to derive the document type from your schema definition:
+
+```typescript
+import { toTypedRxJsonSchema, ExtractDocumentTypeFromTypedRxJsonSchema } from 'rxdb';
+
+const heroSchemaLiteral = {
+  version: 0,
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id:   { type: 'string', maxLength: 100 },
+    name: { type: 'string' },
+    age:  { type: 'number' }
+  },
+  required: ['id', 'name', 'age']
+} as const;
+
+const heroSchema = toTypedRxJsonSchema(heroSchemaLiteral);
+type HeroDocType = ExtractDocumentTypeFromTypedRxJsonSchema<typeof heroSchemaLiteral>;
+
+const collections = await db.addCollections({
+  heroes: { schema: heroSchema }
+});
+
+// collections.heroes is now typed as RxCollection<HeroDocType>
+```
+
+---
+
+## Reserved field names
+
+The following field names cannot be used as top-level schema properties because they conflict with `RxDocument` class members:
+
+```text
+collection, _data, _propertyCache, isInstanceOfRxDocument,
+primaryPath, primary, revision, deleted$, deleted$$, deleted,
+getLatest, $, $$, get$, get$$, populate, get, toJSON,
+toMutableJSON, update, incrementalUpdate, updateCRDT,
+putAttachment, putAttachmentBase64, getAttachment,
+allAttachments, allAttachments$, modify, incrementalModify,
+patch, incrementalPatch, _saveData, remove, incrementalRemove,
+close, synced
+```
+
+---
+
+## Schema validation constraints
+
+RxDB enforces these rules and throws an error immediately when a schema violates them:
+
+- The `primaryKey` field must have `maxLength` set.
+- String fields used in `indexes` must have `maxLength` set.
+- Number fields used in `indexes` must have `minimum`, `maximum`, and `multipleOf` set.
+- Boolean fields used in `indexes` must be in the `required` array.
+- Field names must match the regex `^[a-zA-Z](?:[[a-zA-Z0-9_]*]?[a-zA-Z0-9])?$`.
+- `additionalProperties` is always `false` at the top level — unknown properties are rejected.
+- The `version` field must be a non-negative integer.
+
+---
+
+## isRxSchema()
+
+```typescript
+function isRxSchema(obj: any): boolean
+```
+
+Returns `true` when the argument is an `RxSchema` class instance (as opposed to a plain schema definition object).
+
+```typescript
+import { isRxSchema } from 'rxdb';
+console.log(isRxSchema(myCollection.schema)); // true
+```

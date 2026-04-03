@@ -1,0 +1,252 @@
+---
+title: 'Validation plugins'
+description: 'API reference for RxDB JSON schema validation plugins. Validate documents before they are written to storage.'
+keywords: ['rxdb', 'validation', 'json schema', 'ajv', 'z-schema', 'is-my-json-valid', 'dev-mode']
+---
+
+Validation plugins wrap a storage instance to validate every document against its collection schema before writing. Choose a validator based on your performance requirements and target environment.
+
+---
+
+## Choosing a validator
+
+| Plugin | Library | Use case |
+|--------|---------|----------|
+| `wrappedValidateAjvStorage` | [ajv](https://ajv.js.org) | Best general-purpose validator. Full JSON Schema Draft-07 support with formats. |
+| `wrappedValidateZSchemaStorage` | [z-schema](https://github.com/zaggino/z-schema) | Alternative for environments where `ajv` is unavailable. |
+| `wrappedValidateIsMyJsonValidStorage` | [is-my-json-valid](https://github.com/mafintosh/is-my-json-valid) | Smallest bundle size; suitable for environments with strict size budgets. |
+| `RxDBDevModePlugin` | Built-in | Development-time checks beyond schema validation. Use in dev only. |
+
+<Note>
+  Validation adds overhead to every write. In production builds where your data is already trusted (for example, after you have validated inputs at the API boundary), you can omit the validation wrapper to improve write performance.
+</Note>
+
+---
+
+## wrappedValidateAjvStorage()
+
+Wraps any storage with [ajv](https://ajv.js.org)-based JSON Schema validation. Uses `ajv-formats` for format keywords such as `date`, `email`, and `uri`. This is the recommended validator for most projects.
+
+**Install**
+
+```bash
+npm install ajv ajv-formats
+```
+
+**Import**
+
+```typescript
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+```
+
+**Signature**
+
+```typescript
+const wrappedValidateAjvStorage: (args: {
+  storage: RxStorage<any, any>;
+}) => RxStorage<any, any>
+```
+
+<ParamField path="body.args.storage" type="RxStorage" required>
+  The underlying storage instance to wrap. Every document write to this storage will be validated against the collection schema before being passed through.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedValidateAjvStorage({
+    storage: getRxStorageDexie(),
+  }),
+});
+
+await db.addCollections({
+  todos: {
+    schema: {
+      version: 0,
+      primaryKey: 'id',
+      type: 'object',
+      properties: {
+        id: { type: 'string', maxLength: 100 },
+        title: { type: 'string' },
+        done: { type: 'boolean' },
+      },
+      required: ['id', 'title', 'done'],
+    },
+  },
+});
+
+// This insert succeeds
+await db.todos.insert({ id: '1', title: 'Buy milk', done: false });
+
+// This insert throws a validation error because 'done' is missing
+await db.todos.insert({ id: '2', title: 'Walk dog' }); // throws
+```
+
+---
+
+## wrappedValidateZSchemaStorage()
+
+Wraps any storage with [z-schema](https://github.com/zaggino/z-schema)-based JSON Schema validation. Runs in `strictMode: false` to allow RxDB-specific schema keywords to pass through.
+
+**Install**
+
+```bash
+npm install z-schema
+```
+
+**Import**
+
+```typescript
+import { wrappedValidateZSchemaStorage } from 'rxdb/plugins/validate-z-schema';
+```
+
+**Signature**
+
+```typescript
+const wrappedValidateZSchemaStorage: (args: {
+  storage: RxStorage<any, any>;
+}) => RxStorage<any, any>
+```
+
+<ParamField path="body.args.storage" type="RxStorage" required>
+  The underlying storage instance to wrap.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedValidateZSchemaStorage } from 'rxdb/plugins/validate-z-schema';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedValidateZSchemaStorage({
+    storage: getRxStorageDexie(),
+  }),
+});
+```
+
+---
+
+## wrappedValidateIsMyJsonValidStorage()
+
+Wraps any storage with [is-my-json-valid](https://github.com/mafintosh/is-my-json-valid)-based JSON Schema validation. Has a smaller bundle footprint than `ajv` or `z-schema`.
+
+**Install**
+
+```bash
+npm install is-my-json-valid
+```
+
+**Import**
+
+```typescript
+import { wrappedValidateIsMyJsonValidStorage } from 'rxdb/plugins/validate-is-my-json-valid';
+```
+
+**Signature**
+
+```typescript
+const wrappedValidateIsMyJsonValidStorage: (args: {
+  storage: RxStorage<any, any>;
+}) => RxStorage<any, any>
+```
+
+<ParamField path="body.args.storage" type="RxStorage" required>
+  The underlying storage instance to wrap.
+</ParamField>
+
+**Example**
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedValidateIsMyJsonValidStorage } from 'rxdb/plugins/validate-is-my-json-valid';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedValidateIsMyJsonValidStorage({
+    storage: getRxStorageDexie(),
+  }),
+});
+```
+
+---
+
+## RxDBDevModePlugin
+
+A development-only plugin that adds additional runtime checks beyond schema validation. It checks for incorrect usage of the RxDB API and logs detailed error messages that are stripped from production builds to keep bundle size small.
+
+**Import**
+
+```typescript
+import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+import { addRxPlugin } from 'rxdb';
+```
+
+**Usage**
+
+Call `addRxPlugin()` with `RxDBDevModePlugin` before creating any database. The plugin is self-activating once added.
+
+```typescript
+import { addRxPlugin, createRxDatabase } from 'rxdb';
+import { RxDBDevModePlugin } from 'rxdb/plugins/dev-mode';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+
+// Only add in development
+if (process.env.NODE_ENV === 'development') {
+  addRxPlugin(RxDBDevModePlugin);
+}
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: getRxStorageDexie(),
+});
+```
+
+<Warning>
+  Never include `RxDBDevModePlugin` in production builds. It significantly increases bundle size and slows down writes. Use a build tool condition such as `process.env.NODE_ENV !== 'production'` or a dynamic import to exclude it.
+</Warning>
+
+### What the dev mode plugin checks
+
+- Correct schema structure and valid JSON Schema syntax.
+- No mutations of document data after a write.
+- Proper use of query operators.
+- Invalid plugin hook registration.
+- Incorrect replication configuration (e.g. missing both `pull` and `push`).
+
+---
+
+## Combining validation with other wrappers
+
+Wrappers compose. You can stack validation, encryption, and key compression in any order:
+
+```typescript
+import { createRxDatabase } from 'rxdb';
+import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
+import { wrappedValidateAjvStorage } from 'rxdb/plugins/validate-ajv';
+import { wrappedKeyEncryptionCryptoJsStorage } from 'rxdb/plugins/encryption-crypto-js';
+import { wrappedKeyCompressionStorage } from 'rxdb/plugins/key-compression';
+
+const db = await createRxDatabase({
+  name: 'mydb',
+  storage: wrappedValidateAjvStorage({
+    storage: wrappedKeyEncryptionCryptoJsStorage({
+      storage: wrappedKeyCompressionStorage({
+        storage: getRxStorageDexie(),
+      }),
+    }),
+  }),
+  password: 'mySecretPassword123',
+});
+```
+
+The wrappers are applied from outermost to innermost: validation runs first on writes, then encryption, then compression, and finally the raw write hits IndexedDB. On reads, the order reverses.

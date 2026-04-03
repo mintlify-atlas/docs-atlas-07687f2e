@@ -1,0 +1,308 @@
+---
+title: "TypeScript integration"
+description: "Define typed schemas, collections, and ORM methods in RxDB. Get full end-to-end TypeScript inference for documents, queries, and database access."
+keywords: ["rxdb typescript", "rxdb typed schema", "rxdb types", "rxdb orm typescript", "rxdb type inference"]
+---
+
+RxDB ships with TypeScript definitions. No `@types` package is required. The minimum supported TypeScript version is 3.8.
+
+The recommended approach is:
+
+1. Define what documents look like (the document type)
+2. Define what collections look like (the collection type)
+3. Define what the database looks like (the database type)
+
+Then pass these types as generics to the RxDB factory functions.
+
+## Step 1: Import RxDB types
+
+```typescript
+import {
+    createRxDatabase,
+    RxDatabase,
+    RxCollection,
+    RxJsonSchema,
+    RxDocument,
+} from 'rxdb/plugins/core';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+```
+
+## Step 2: Define the document type
+
+You have three options for defining the TypeScript type of the documents stored in a collection.
+
+### Option A: Infer from schema (recommended)
+
+Define the schema as a `const` literal and use RxDB's type utilities to extract the document type. This keeps your TypeScript types and your JSON Schema in sync automatically.
+
+```typescript
+import {
+    toTypedRxJsonSchema,
+    ExtractDocumentTypeFromTypedRxJsonSchema,
+    RxJsonSchema
+} from 'rxdb';
+
+export const heroSchemaLiteral = {
+    title: 'hero schema',
+    description: 'describes a human being',
+    version: 0,
+    keyCompression: true,
+    primaryKey: 'passportId',
+    type: 'object',
+    properties: {
+        passportId: {
+            type: 'string',
+            maxLength: 100  // primary key must have maxLength
+        },
+        firstName: {
+            type: 'string'
+        },
+        lastName: {
+            type: 'string'
+        },
+        age: {
+            type: 'integer'
+        }
+    },
+    required: ['firstName', 'lastName', 'passportId'],
+    indexes: ['firstName']
+} as const;  // 'as const' preserves the literal type for inference
+
+const schemaTyped = toTypedRxJsonSchema(heroSchemaLiteral);
+
+// Extract the document type from the schema
+export type HeroDocType = ExtractDocumentTypeFromTypedRxJsonSchema<typeof schemaTyped>;
+
+// Create a typed RxJsonSchema from the literal
+export const heroSchema: RxJsonSchema<HeroDocType> = heroSchemaLiteral;
+```
+
+### Option B: Manual type definition
+
+Write the document type by hand and pass it to `RxJsonSchema`:
+
+```typescript
+export type HeroDocType = {
+    passportId: string;
+    firstName: string;
+    lastName: string;
+    age?: number;  // optional field
+};
+```
+
+### Option C: Generate from JSON Schema file
+
+If your schema lives in a `.json` file or is generated from another source, use [json-schema-to-typescript](https://www.npmjs.com/package/json-schema-to-typescript) to generate the TypeScript type at build time.
+
+## Step 3: Define ORM method types
+
+ORM methods are functions you attach to documents (instance methods) or collections (static methods). Define their shapes as types first.
+
+```typescript
+// Instance methods on each document
+export type HeroDocMethods = {
+    scream: (v: string) => string;
+};
+
+// Static methods on the collection
+export type HeroCollectionMethods = {
+    countAllDocuments: () => Promise<number>;
+};
+```
+
+## Step 4: Create the RxDocument type
+
+Merge the document data type and the ORM methods into a single `RxDocument` type:
+
+```typescript
+export type HeroDocument = RxDocument<HeroDocType, HeroDocMethods>;
+```
+
+## Step 5: Create the RxCollection type
+
+Use `RxCollection` with three generics: document data type, document ORM methods, and collection ORM methods:
+
+```typescript
+export type HeroCollection = RxCollection<
+    HeroDocType,
+    HeroDocMethods,
+    HeroCollectionMethods
+>;
+```
+
+## Step 6: Create the RxDatabase type
+
+Define a type for the collections object, then use it to type the database:
+
+```typescript
+export type MyDatabaseCollections = {
+    heroes: HeroCollection;
+};
+
+export type MyDatabase = RxDatabase<MyDatabaseCollections>;
+```
+
+## Full example: typed database setup
+
+Here is a complete example that puts all of the types together and creates a working database with typed collections, ORM methods, and a post-insert hook:
+
+```typescript
+import {
+    createRxDatabase,
+    RxDatabase,
+    RxCollection,
+    RxJsonSchema,
+    RxDocument,
+    toTypedRxJsonSchema,
+    ExtractDocumentTypeFromTypedRxJsonSchema,
+    addRxPlugin,
+} from 'rxdb';
+import { getRxStorageLocalstorage } from 'rxdb/plugins/storage-localstorage';
+
+// --- Type definitions ---
+
+const heroSchemaLiteral = {
+    title: 'human schema',
+    description: 'describes a human being',
+    version: 0,
+    keyCompression: true,
+    primaryKey: 'passportId',
+    type: 'object',
+    properties: {
+        passportId: {
+            type: 'string',
+            maxLength: 100
+        },
+        firstName: {
+            type: 'string'
+        },
+        lastName: {
+            type: 'string'
+        },
+        age: {
+            type: 'integer'
+        }
+    },
+    required: ['passportId', 'firstName', 'lastName']
+} as const;
+
+const schemaTyped = toTypedRxJsonSchema(heroSchemaLiteral);
+type HeroDocType = ExtractDocumentTypeFromTypedRxJsonSchema<typeof schemaTyped>;
+const heroSchema: RxJsonSchema<HeroDocType> = heroSchemaLiteral;
+
+type HeroDocMethods = {
+    scream: (v: string) => string;
+};
+
+type HeroCollectionMethods = {
+    countAllDocuments: () => Promise<number>;
+};
+
+type HeroDocument = RxDocument<HeroDocType, HeroDocMethods>;
+type HeroCollection = RxCollection<HeroDocType, HeroDocMethods, HeroCollectionMethods>;
+
+type MyDatabaseCollections = {
+    heroes: HeroCollection;
+};
+
+type MyDatabase = RxDatabase<MyDatabaseCollections>;
+
+// --- Create database and collections ---
+
+const myDatabase: MyDatabase = await createRxDatabase<MyDatabaseCollections>({
+    name: 'mydb',
+    storage: getRxStorageLocalstorage()
+});
+
+const heroDocMethods: HeroDocMethods = {
+    scream: function(this: HeroDocument, what: string) {
+        return this.firstName + ' screams: ' + what.toUpperCase();
+    }
+};
+
+const heroCollectionMethods: HeroCollectionMethods = {
+    countAllDocuments: async function(this: HeroCollection) {
+        const allDocs = await this.find().exec();
+        return allDocs.length;
+    }
+};
+
+await myDatabase.addCollections({
+    heroes: {
+        schema: heroSchema,
+        methods: heroDocMethods,
+        statics: heroCollectionMethods
+    }
+});
+
+// Post-insert hook with typed parameters
+myDatabase.heroes.postInsert(
+    function myPostInsertHook(
+        this: HeroCollection,
+        docData: HeroDocType,
+        doc: HeroDocument
+    ) {
+        console.log('insert to ' + this.name + '-collection: ' + doc.firstName);
+    },
+    false  // not async
+);
+
+// --- Use the typed database ---
+
+// TypeScript knows the shape of the inserted document
+const hero: HeroDocument = await myDatabase.heroes.insert({
+    passportId: 'myId',
+    firstName: 'piotr',
+    lastName: 'potter',
+    age: 5
+});
+
+// Field access is typed
+console.log(hero.firstName);
+
+// ORM methods are typed
+hero.scream('AAH!');
+
+// Static ORM methods are typed
+const amount: number = await myDatabase.heroes.countAllDocuments();
+console.log(amount);
+
+// Reactive query result is typed as HeroDocument[]
+myDatabase.heroes.find({ selector: { firstName: 'piotr' } })
+    .$.subscribe((docs: HeroDocument[]) => {
+        docs.forEach(doc => console.log(doc.lastName));
+    });
+
+// Clean up
+myDatabase.close();
+```
+
+## TypeScript configuration
+
+RxDB uses modern TypeScript features. Ensure your `tsconfig.json` includes:
+
+```json
+{
+    "compilerOptions": {
+        "strict": true,
+        "target": "ES2017",
+        "lib": ["ES2017", "DOM"],
+        "moduleResolution": "node"
+    }
+}
+```
+
+<Note>
+  The `as const` assertion on schema literals is required for `toTypedRxJsonSchema` to extract the correct literal types. Without it, TypeScript widens all string literals to `string` and type inference does not work.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="RxCollection" icon="table" href="/rx-collection">
+    Collection methods, ORM configuration, and hooks.
+  </Card>
+  <Card title="RxDocument" icon="file" href="/rx-document">
+    Document lifecycle, instance methods, and field observables.
+  </Card>
+</CardGroup>

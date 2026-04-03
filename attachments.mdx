@@ -1,0 +1,226 @@
+---
+title: "Attachments"
+description: "Store binary data alongside RxDB documents — images, files, and any blob type — with automatic cleanup and optional encryption."
+---
+
+Attachments are binary data items stored alongside an `RxDocument`, similar to files attached to an email. Storing large data as attachments rather than inline document fields keeps query and write performance high regardless of attachment size.
+
+- Attachments support strings, binary files, images, and any other data type.
+- Deleted documents automatically lose their attachments.
+- Attachments can be [encrypted](/encryption) by setting `encrypted: true` in the schema.
+- Not all replication plugins support attachment replication.
+
+Internally, attachment data is represented as `Blob` objects.
+
+## Install the plugin
+
+```typescript
+import { addRxPlugin } from 'rxdb';
+import { RxDBAttachmentsPlugin } from 'rxdb/plugins/attachments';
+addRxPlugin(RxDBAttachmentsPlugin);
+```
+
+## Enable attachments in the schema
+
+Add an `attachments` object to the schema of any collection that will store attachments.
+
+```typescript
+const mySchema = {
+    version: 0,
+    type: 'object',
+    properties: {
+        id: { type: 'string', maxLength: 100 }
+    },
+    primaryKey: 'id',
+    attachments: {
+        encrypted: false  // set to true to encrypt all attachment data at rest
+    }
+};
+
+const myCollection = await myDatabase.addCollections({
+    humans: { schema: mySchema }
+});
+```
+
+## Writing attachments
+
+### putAttachment()
+
+Adds or replaces a single attachment on a document. Returns the new `RxAttachment`.
+
+```typescript
+import { createBlob } from 'rxdb';
+
+const attachment = await myDocument.putAttachment({
+    id: 'cat.txt',                              // attachment name/identifier
+    data: createBlob('meowmeow', 'text/plain'), // Blob containing the data
+    type: 'text/plain'                          // MIME type
+});
+```
+
+### putAttachments()
+
+Writes multiple attachments in a single atomic storage operation. More efficient than calling `putAttachment()` in a loop.
+
+```typescript
+import { createBlob } from 'rxdb';
+
+const attachments = await myDocument.putAttachments([
+    {
+        id: 'cat.txt',
+        data: createBlob('meowmeow', 'text/plain'),
+        type: 'text/plain'
+    },
+    {
+        id: 'dog.txt',
+        data: createBlob('woof', 'text/plain'),
+        type: 'text/plain'
+    }
+]);
+```
+
+### putAttachmentBase64()
+
+Same as `putAttachment()` but accepts a base64 string instead of a `Blob`. Useful on platforms that do not support the `Blob` API (such as older React Native environments).
+
+```typescript
+const attachment = await doc.putAttachmentBase64({
+    id: 'cat.txt',
+    length: 4,
+    data: 'bWVvdw==',
+    type: 'text/plain'
+});
+```
+
+### Inline attachments on insert and upsert
+
+You can include attachments directly in the document data when calling `insert()`, `bulkInsert()`, `upsert()`, `bulkUpsert()`, or `incrementalUpsert()`. Provide `_attachments` as an array.
+
+```typescript
+import { createBlob } from 'rxdb';
+
+const doc = await myCollection.insert({
+    id: 'doc1',
+    _attachments: [
+        {
+            id: 'photo.jpg',
+            type: 'image/jpeg',
+            data: myJpegBlob
+        },
+        {
+            id: 'notes.txt',
+            type: 'text/plain',
+            data: createBlob('some notes', 'text/plain')
+        }
+    ]
+});
+
+const photoAttachment = doc.getAttachment('photo.jpg');
+```
+
+When upserting a document that already has attachments, new attachment data is merged with existing attachments by default. Pass `{ deleteExistingAttachments: true }` as the second argument to replace all attachments instead.
+
+```typescript
+// merge (default): existing attachments are preserved
+await myCollection.upsert(docData);
+
+// replace: only the attachments in docData remain after the upsert
+await myCollection.upsert(docData, { deleteExistingAttachments: true });
+```
+
+## Reading attachments
+
+### getAttachment()
+
+Returns an `RxAttachment` by its id, or `null` if it does not exist.
+
+```typescript
+const attachment = myDocument.getAttachment('cat.txt');
+```
+
+### allAttachments()
+
+Returns an array of all attachments on the document.
+
+```typescript
+const attachments = myDocument.allAttachments();
+```
+
+### allAttachments$
+
+An observable that emits the full list of attachments whenever one is added or removed.
+
+```typescript
+myDocument.allAttachments$.subscribe(attachments => {
+    console.log('current attachments:', attachments);
+});
+```
+
+## RxAttachment
+
+Each attachment is an `RxAttachment` instance with these properties and methods:
+
+| Property / Method | Type | Description |
+|---|---|---|
+| `doc` | `RxDocument` | The document this attachment belongs to. |
+| `id` | `string` | The attachment identifier. |
+| `type` | `string` | The MIME type. |
+| `length` | `number` | Size in bytes. |
+| `digest` | `string` | Hash of the attachment data (computed by the storage). |
+| `getData()` | `Promise<Blob>` | Returns the attachment data as a `Blob`. |
+| `getDataBase64()` | `Promise<string>` | Returns the data as a base64 string. |
+| `getStringData()` | `Promise<string>` | Returns the data decoded as a UTF-8 string. |
+| `remove()` | `Promise<void>` | Deletes the attachment. |
+
+```typescript
+const attachment = myDocument.getAttachment('cat.txt');
+
+// read as Blob
+const blob = await attachment.getData();
+
+// read as base64 string
+const base64 = await attachment.getDataBase64();
+
+// read as plain string
+const text = await attachment.getStringData();
+
+// delete the attachment
+await attachment.remove();
+```
+
+## Attachment compression
+
+The `attachments-compression` plugin compresses attachment data before writing and decompresses it on read. This is transparent to your application code.
+
+Compression uses the [Compression Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Compression_Streams_API) and is MIME-type-aware: it only compresses formats that benefit from compression (text, JSON, SVG, etc.) and passes through already-compressed formats (JPEG, PNG, video, audio) as-is.
+
+```typescript
+import { wrappedAttachmentsCompressionStorage } from 'rxdb/plugins/attachments-compression';
+import { getRxStorageIndexedDB } from 'rxdb-premium/plugins/storage-indexeddb';
+
+const storageWithCompression = wrappedAttachmentsCompressionStorage({
+    storage: getRxStorageIndexedDB()
+});
+
+const db = await createRxDatabase({
+    name: 'mydatabase',
+    storage: storageWithCompression
+});
+
+const mySchema = {
+    version: 0,
+    type: 'object',
+    properties: { /* ... */ },
+    attachments: {
+        compression: 'deflate',  // 'deflate' or 'gzip'
+        // Optional: override which MIME types get compressed.
+        // Supports wildcard prefix matching (e.g. 'text/*').
+        compressibleTypes: [
+            'text/*',
+            'application/json',
+            'application/xml',
+            'image/svg+xml'
+        ]
+    }
+};
+```

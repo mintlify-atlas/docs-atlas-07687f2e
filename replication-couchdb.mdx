@@ -1,0 +1,181 @@
+---
+title: "CouchDB replication"
+description: "Replicate RxDB collections with a CouchDB server using the RxDB sync engine. Faster than the official CouchDB protocol with simpler conflict handling."
+---
+
+The CouchDB replication plugin syncs an [RxCollection](/rx-collection) with a CouchDB endpoint using the [RxDB sync engine](/replication). It does **not** use the official CouchDB replication protocol, which is optimized for server-to-server replication and requires one HTTP request per document. The RxDB approach is faster for client-side applications because it transfers documents in batches and does not store the full revision tree on the client.
+
+## Comparison with the official CouchDB protocol
+
+| | Official CouchDB protocol | RxDB CouchDB plugin |
+|---|---|---|
+| Initial replication speed | Slow (one request per document) | Fast (batched) |
+| Storage on client | Full revision tree | Latest version only |
+| Compatible storages | PouchDB only | Any [RxStorage](/rx-storage) |
+| Conflict handling | After replication | During replication |
+| Attachment replication | Yes | No |
+
+## Usage
+
+Install the plugin and call `replicateCouchDB()`:
+
+```ts
+import { replicateCouchDB } from 'rxdb/plugins/replication-couchdb';
+
+const replicationState = replicateCouchDB({
+    replicationIdentifier: 'my-couchdb-replication',
+    collection: myRxCollection,
+
+    // URL to the CouchDB database — must end with a trailing slash
+    url: 'http://example.com/db/humans/',
+
+    // true for ongoing live replication, false for one-time sync (default: true)
+    live: true,
+
+    // Optional custom fetch() for authentication
+    fetch: myCustomFetchMethod,
+
+    pull: {
+        // Documents to fetch per HTTP request (optional)
+        batchSize: 60,
+
+        // Transform pulled documents before they are stored (optional)
+        modifier: docData => docData,
+
+        // Long-poll heartbeat in milliseconds (optional, default: 60000)
+        heartbeat: 60000
+    },
+
+    push: {
+        // Local changes to batch per request (optional)
+        batchSize: 60,
+
+        // Transform documents before sending to CouchDB (optional)
+        modifier: docData => docData
+    }
+});
+```
+
+`replicateCouchDB()` returns an `RxCouchDBReplicationState` that extends [RxReplicationState](/replication#rxreplicationstate-api). All lifecycle methods (`cancel()`, `pause()`, `start()`, `error$`, `awaitInitialReplication()`) work the same way.
+
+<Warning>
+  The CouchDB URL **must** end with a trailing slash. Passing a URL without one will throw an error.
+</Warning>
+
+## Authentication
+
+### Bearer token
+
+Create a custom `fetch()` function that injects the `Authorization` header on every request:
+
+```ts
+const myCustomFetch = (url: string, options: RequestInit) => {
+    const optionsWithAuth = Object.assign({}, options);
+    if (!optionsWithAuth.headers) {
+        optionsWithAuth.headers = {};
+    }
+    (optionsWithAuth.headers as Record<string, string>)['Authorization'] =
+        'Bearer YOUR_TOKEN_HERE';
+    return fetch(url, optionsWithAuth);
+};
+
+const replicationState = replicateCouchDB({
+    replicationIdentifier: 'my-couchdb-replication',
+    collection: myRxCollection,
+    url: 'http://example.com/db/humans/',
+    fetch: myCustomFetch,
+    pull: {},
+    push: {}
+});
+```
+
+You can swap the fetch method while the replication is running — useful when the token rotates:
+
+```ts
+replicationState.fetch = newCustomFetchMethod;
+```
+
+### Basic authentication helper
+
+Use `getFetchWithCouchDBAuthorization()` to create a fetch handler for username/password authentication:
+
+```ts
+import {
+    replicateCouchDB,
+    getFetchWithCouchDBAuthorization
+} from 'rxdb/plugins/replication-couchdb';
+
+const replicationState = replicateCouchDB({
+    replicationIdentifier: 'my-couchdb-replication',
+    collection: myRxCollection,
+    url: 'http://example.com/db/humans/',
+    fetch: getFetchWithCouchDBAuthorization('myUsername', 'myPassword'),
+    pull: {},
+    push: {}
+});
+```
+
+## Conflict handling
+
+The collection's `conflictHandler` is used when a conflict is detected during replication — the same as other replication plugins. See [conflict handling](/replication#conflict-handling) for details.
+
+## Known issues
+
+### Database must be created manually
+
+Unlike PouchDB, this plugin does not automatically create missing CouchDB databases. Create the database with a `PUT` request before starting the replication:
+
+```ts
+await fetch('http://example.com/db/humans', { method: 'PUT' });
+```
+
+### React Native
+
+React Native does not have a global `fetch`. Use the [cross-fetch](https://www.npmjs.com/package/cross-fetch) package:
+
+```ts
+import crossFetch from 'cross-fetch';
+
+const replicationState = replicateCouchDB({
+    replicationIdentifier: 'my-couchdb-replication',
+    collection: myRxCollection,
+    url: 'http://example.com/db/humans/',
+    fetch: crossFetch,
+    pull: {},
+    push: {}
+});
+```
+
+## Browser connection limit
+
+CouchDB uses HTTP/1.1 long polling for its change stream. Browsers allow at most 6 concurrent connections per domain. If you replicate more than 6 collections, additional replications will stall.
+
+Workarounds:
+
+- **Single collection with a type field** — store all entities in one collection and add a `type` field to distinguish them.
+- **Multiple subdomains** — distribute collections across up to 6 CouchDB subdomains.
+- **HTTP/2 proxy** — place an nginx or HAProxy instance in front of CouchDB and enable HTTP/2. HTTP/2 multiplexes requests over a single connection, removing the 6-connection limit.
+
+Example nginx configuration for HTTP/2 proxying:
+
+```nginx
+server {
+    http2 on;
+
+    location /db {
+        rewrite /db/(.*) /$1 break;
+        proxy_pass http://172.0.0.1:5984;
+        proxy_redirect off;
+        proxy_buffering off;
+        proxy_set_header Host            $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Connection      "keep-alive";
+    }
+}
+```
+
+## Related pages
+
+- [Replication overview](/replication) — sync engine fundamentals
+- [HTTP replication](/replication-http) — build a custom backend instead
+- [RxStorage](/rx-storage) — available storage backends

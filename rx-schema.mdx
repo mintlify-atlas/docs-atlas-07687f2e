@@ -1,0 +1,385 @@
+---
+title: RxSchema
+description: Define the structure, primary key, indexes, encryption, and validation rules for documents in a collection.
+keywords: ['rxdb', 'schema', 'json schema', 'primaryKey', 'indexes', 'encryption', 'migration', 'validation']
+---
+
+Every [RxCollection](/rx-collection) requires a schema. Schemas define the document structure, primary key, secondary indexes, encrypted fields, default values, and the schema version used for migrations. RxDB uses a format based on [JSON Schema](https://json-schema.org/).
+
+## Basic example
+
+```json
+{
+  "title": "hero schema",
+  "version": 0,
+  "description": "describes a simple hero",
+  "primaryKey": "name",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "color": {
+      "type": "string"
+    },
+    "healthpoints": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "secret": {
+      "type": "string"
+    },
+    "birthyear": {
+      "type": "number",
+      "final": true,
+      "minimum": 1900,
+      "maximum": 2050
+    },
+    "skills": {
+      "type": "array",
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "damage": { "type": "number" }
+        }
+      }
+    }
+  },
+  "required": ["name", "color"],
+  "encrypted": ["secret"],
+  "attachments": {
+    "encrypted": true
+  }
+}
+```
+
+Use the schema when creating a collection:
+
+```javascript
+await myDatabase.addCollections({
+  heroes: {
+    schema: myHeroSchema
+  }
+});
+```
+
+## version
+
+A number starting at `0`. Increment it whenever you change the schema structure. When `version` is greater than `0`, you must provide `migrationStrategies` when creating the collection. See [schema migration](/migration).
+
+```json
+{
+  "version": 1
+}
+```
+
+## primaryKey
+
+Specifies the field used as the unique identifier for each document. The primary key field must be a `string` type, required, and have `maxLength` set.
+
+```json
+{
+  "primaryKey": "id",
+  "properties": {
+    "id": {
+      "type": "string",
+      "maxLength": 100
+    }
+  }
+}
+```
+
+<Warning>
+  Keep `maxLength` as small as strictly needed. Large `maxLength` values on primary keys and indexed fields can negatively impact performance and storage size across many RxStorage implementations.
+</Warning>
+
+### Composite primary key
+
+When no single field is unique enough, define a composite primary key from multiple fields.
+
+```javascript
+const mySchema = {
+  version: 0,
+  primaryKey: {
+    key: 'id',           // field where the composed key is stored
+    fields: ['firstName', 'lastName'],
+    separator: '|'
+  },
+  type: 'object',
+  properties: {
+    id: {
+      type: 'string',
+      maxLength: 100
+    },
+    firstName: { type: 'string' },
+    lastName: { type: 'string' }
+  },
+  required: ['id', 'firstName', 'lastName']
+};
+```
+
+Insert without setting `id` — RxDB fills it in automatically:
+
+```typescript
+await myCollection.insert({
+  firstName: 'foo',
+  lastName: 'bar'
+  // id is set automatically to 'foo|bar'
+});
+
+// Retrieve using getPrimaryOfDocumentData()
+const id = myCollection.schema.getPrimaryOfDocumentData({
+  firstName: 'foo',
+  lastName: 'bar'
+});
+const doc = await myCollection.findOne(id).exec();
+```
+
+## Indexes
+
+Secondary indexes improve query performance. Define them in the `indexes` array at the top level of the schema.
+
+Indexes are allowed on `string`, `integer`, and `number` fields. Some storage implementations also support `boolean` indexes. Indexed fields require metadata constraints so RxDB can compute their string representation length:
+
+- `string` fields: set `maxLength`
+- `number` / `integer` fields: set `minimum`, `maximum`, and `multipleOf`
+- `boolean` fields: must be listed in `required`
+
+```javascript
+const schemaWithIndexes = {
+  version: 0,
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id: {
+      type: 'string',
+      maxLength: 100
+    },
+    firstName: {
+      type: 'string',
+      maxLength: 100   // required for indexed string fields
+    },
+    active: {
+      type: 'boolean'
+    },
+    balance: {
+      type: 'number',
+      minimum: 0,
+      maximum: 100000,
+      multipleOf: 0.01 // required for indexed number fields
+    }
+  },
+  required: ['id', 'active'],
+  indexes: [
+    'firstName',               // simple index
+    ['active', 'firstName'],   // compound index
+    'active'
+  ]
+};
+```
+
+<Note>
+  RxDB always appends the `primaryKey` to every index automatically to guarantee a deterministic sort order. You do not need to include it yourself.
+</Note>
+
+## Supported data types
+
+RxDB schemas support all standard JSON Schema types at the field level:
+
+| Type | Notes |
+|------|-------|
+| `string` | Set `maxLength` when used as primary key or index |
+| `number` | Set `minimum`, `maximum`, `multipleOf` when used as index |
+| `integer` | Same constraints as `number` for indexes |
+| `boolean` | Must be in `required` when used as index |
+| `array` | Use `maxItems` and `uniqueItems` for validation |
+| `object` | Sub-object fields can be any valid JSON type |
+
+### Storing dates
+
+RxDB stores plain JSON — you cannot store `Date` objects directly. Use `format: "date-time"` and convert with `Date.toISOString()`:
+
+```json
+{
+  "createdAt": {
+    "type": "string",
+    "format": "date-time"
+  }
+}
+```
+
+```javascript
+await myCollection.insert({
+  id: 'doc1',
+  createdAt: new Date().toISOString()
+});
+```
+
+### Nullable fields
+
+Avoid storing `null`. Instead, omit optional fields by leaving them out of `required`:
+
+```typescript
+{
+  "version": 0,
+  "primaryKey": "id",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "maxLength": 100 },
+    "nickname": { "type": "string" }
+  },
+  "required": ["id"]
+  // nickname can be omitted — leave it undefined rather than null
+}
+```
+
+If you must allow `null`, use a type array:
+
+```json
+{ "type": ["string", "null"] }
+```
+
+## Default values
+
+Set `default` on top-level fields. Unset fields are filled with defaults on insert.
+
+```javascript
+const schemaWithDefault = {
+  version: 0,
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id: { type: 'string', maxLength: 100 },
+    firstName: { type: 'string' },
+    age: {
+      type: 'integer',
+      default: 20   // applied when age is not provided on insert
+    }
+  },
+  required: ['id']
+};
+```
+
+## Final fields
+
+Mark a field `final: true` to make it immutable after insert. Final fields are always required and cannot be observed (since they never change).
+
+```javascript
+const schema = {
+  version: 0,
+  primaryKey: 'id',
+  type: 'object',
+  properties: {
+    id: { type: 'string', maxLength: 100 },
+    birthyear: {
+      type: 'integer',
+      final: true,
+      minimum: 1900,
+      maximum: 2050
+    }
+  },
+  required: ['id']
+};
+```
+
+## Encrypted fields
+
+Add a top-level `encrypted` array listing the field names to encrypt. The database must have a `password` set. See [encryption](/encryption).
+
+```json
+{
+  "properties": {
+    "id": { "type": "string", "maxLength": 100 },
+    "apiKey": { "type": "string" }
+  },
+  "required": ["id"],
+  "encrypted": ["apiKey"]
+}
+```
+
+## Attachments
+
+To store binary attachments, add an `attachments` key to the schema:
+
+```json
+{
+  "attachments": {
+    "encrypted": true
+  }
+}
+```
+
+See [RxAttachment](/attachments) for full usage details.
+
+## Schema versioning and migration
+
+When you change a schema, increment `version` and provide `migrationStrategies` that transform old documents to the new shape.
+
+```javascript
+await db.addCollections({
+  humans: {
+    schema: {
+      version: 1,
+      primaryKey: 'id',
+      type: 'object',
+      properties: {
+        id: { type: 'string', maxLength: 100 },
+        fullName: { type: 'string' }   // renamed from 'name'
+      },
+      required: ['id']
+    },
+    migrationStrategies: {
+      // version 0 -> 1
+      1: (oldDoc) => {
+        oldDoc.fullName = oldDoc.name;
+        delete oldDoc.name;
+        return oldDoc;
+      }
+    }
+  }
+});
+```
+
+Return `null` from a migration strategy to delete that document during migration.
+
+See [schema migration](/migration) for complete documentation.
+
+## Field naming constraints
+
+Field names must match the regex `^[a-zA-Z](?:[[a-zA-Z0-9_]*]?[a-zA-Z0-9])?$`. The following names are reserved because they conflict with `RxDocument` class properties and cannot be used as top-level schema fields:
+
+```
+collection, _data, _propertyCache, isInstanceOfRxDocument, primaryPath, primary,
+revision, deleted$, deleted$$, deleted, getLatest, $, $$, get$, get$$, populate,
+get, toJSON, toMutableJSON, update, incrementalUpdate, updateCRDT, putAttachment,
+putAttachmentBase64, getAttachment, allAttachments, allAttachments$, modify,
+incrementalModify, patch, incrementalPatch, _saveData, remove, incrementalRemove,
+close, synced
+```
+
+RxDB also sets `additionalProperties: false` at the top level automatically. This prevents naming collisions with built-in methods and ORM functions, and enables strict TypeScript typing.
+
+## Storing schemaless data
+
+RxDB requires that all top-level fields are declared. To store data of arbitrary structure, define a sub-field with `type: "object"`:
+
+```typescript
+{
+  "version": 0,
+  "primaryKey": "id",
+  "type": "object",
+  "properties": {
+    "id": { "type": "string", "maxLength": 100 },
+    "metadata": {
+      "type": "object"
+      // Any JSON structure can be stored here
+    }
+  },
+  "required": ["id"]
+}
+```
